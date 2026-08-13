@@ -12,10 +12,9 @@ A lightweight editor for macOS.
 <hr>
 
 <p align="center">
-
   - No plugins<br>
   - No AI integration<br>
-  - Supports RTL languages<br>
+  - Supports RTL languages
 </p>
 <br>
 <p align="center">
