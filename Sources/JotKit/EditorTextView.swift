@@ -1,0 +1,381 @@
+import AppKit
+
+final class EditorTextView: NSTextView {
+
+    weak var pane: EditorPane?
+    var theme: Theme = .dark
+    var indentUnit: String = "    "
+    var lineCommentPrefix: String?
+
+    private static let pairs: [Character: Character] = [
+        "(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "`": "`"
+    ]
+    private static let closers: Set<Character> = [")", "]", "}", "\"", "'", "`"]
+
+    // MARK: - Configuration
+
+    func configureForCode() {
+        isRichText = false
+        importsGraphics = false
+        allowsUndo = true
+        usesFontPanel = false
+        usesRuler = false
+        usesFindBar = true
+        isIncrementalSearchingEnabled = true
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isAutomaticDataDetectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
+        smartInsertDeleteEnabled = false
+        isVerticallyResizable = true
+        textContainerInset = NSSize(width: 8, height: 10)
+    }
+
+    // MARK: - Appearance
+
+    func apply(theme: Theme) {
+        self.theme = theme
+        backgroundColor = theme.background
+        textColor = theme.foreground
+        insertionPointColor = theme.caret
+        selectedTextAttributes = [.backgroundColor: theme.selection]
+        needsDisplay = true
+    }
+
+    // MARK: - Typing
+
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        guard !hasMarkedText() else {
+            super.insertText(insertString, replacementRange: replacementRange)
+            return
+        }
+
+        let raw: String
+        if let plain = insertString as? String {
+            raw = plain
+        } else if let attributed = insertString as? NSAttributedString {
+            raw = attributed.string
+        } else {
+            super.insertText(insertString, replacementRange: replacementRange)
+            return
+        }
+
+        if raw.count == 1, let character = raw.first {
+            let selection = selectedRange()
+            let text = string as NSString
+
+            // Wrap an existing selection in the pair rather than replacing it.
+            if selection.length > 0, let closer = Self.pairs[character] {
+                let selected = text.substring(with: selection)
+                super.insertText("\(character)\(selected)\(closer)", replacementRange: selection)
+                setSelectedRange(NSRange(location: selection.location + 1, length: selection.length))
+                return
+            }
+
+            // Type over an auto-inserted closer instead of doubling it.
+            if selection.length == 0, Self.closers.contains(character),
+               selection.location < text.length,
+               text.character(at: selection.location) == character.utf16.first! {
+                setSelectedRange(NSRange(location: selection.location + 1, length: 0))
+                return
+            }
+
+            if selection.length == 0, let closer = Self.pairs[character],
+               shouldAutoClose(after: selection.location, opener: character) {
+                super.insertText("\(character)\(closer)", replacementRange: replacementRange)
+                setSelectedRange(NSRange(location: selection.location + 1, length: 0))
+                return
+            }
+        }
+
+        super.insertText(normalizedNewlines(raw), replacementRange: replacementRange)
+    }
+
+    private func shouldAutoClose(after location: Int, opener: Character) -> Bool {
+        let text = string as NSString
+        guard location <= text.length else { return false }
+
+        // Never auto-close a quote directly against a word — `don't` should
+        // not sprout a second apostrophe.
+        if opener == "\"" || opener == "'" || opener == "`" {
+            if location > 0 {
+                let previous = text.character(at: location - 1)
+                if isWordCharacter(previous) { return false }
+            }
+        }
+        guard location < text.length else { return true }
+        let next = text.character(at: location)
+        if isWordCharacter(next) { return false }
+        return true
+    }
+
+    private func isWordCharacter(_ unit: unichar) -> Bool {
+        (unit >= 0x41 && unit <= 0x5A) || (unit >= 0x61 && unit <= 0x7A)
+            || (unit >= 0x30 && unit <= 0x39) || unit == 0x5F || unit >= 0x80
+    }
+
+    private func normalizedNewlines(_ value: String) -> String {
+        guard value.contains("\r") else { return value }
+        return value.replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = NSPasteboard.general
+        if let plain = board.string(forType: .string) {
+            insertText(normalizedNewlines(plain), replacementRange: selectedRange())
+            return
+        }
+        super.pasteAsPlainText(sender)
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        let text = string as NSString
+        let selection = selectedRange()
+        let lineRange = text.lineRange(for: NSRange(location: selection.location, length: 0))
+
+        var indent = ""
+        var index = lineRange.location
+        while index < selection.location, index < text.length {
+            let unit = text.character(at: index)
+            guard unit == 0x20 || unit == 0x09, let scalar = UnicodeScalar(unit) else { break }
+            indent.append(Character(scalar))
+            index += 1
+        }
+
+        var opensBlock = false
+        var cursor = selection.location - 1
+        while cursor >= lineRange.location, cursor < text.length {
+            let unit = text.character(at: cursor)
+            if unit == 0x20 || unit == 0x09 { cursor -= 1; continue }
+            opensBlock = unit == 0x7B || unit == 0x5B || unit == 0x28 || unit == 0x3A
+            break
+        }
+
+        // `{|}` becomes a properly indented three-line block.
+        var closerFollows = false
+        if opensBlock, selection.location < text.length {
+            let next = text.character(at: selection.location)
+            closerFollows = next == 0x7D || next == 0x5D || next == 0x29
+        }
+
+        super.insertNewline(sender)
+        let body = indent + (opensBlock ? indentUnit : "")
+        if !body.isEmpty {
+            super.insertText(body, replacementRange: selectedRange())
+        }
+
+        if closerFollows {
+            let caret = selectedRange().location
+            super.insertText("\n" + indent, replacementRange: selectedRange())
+            setSelectedRange(NSRange(location: caret, length: 0))
+        }
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if selectedRange().length > 0 || selectedRanges.count > 1 {
+            indentSelection(sender)
+            return
+        }
+        if Settings.shared.insertsSpaces {
+            let width = Settings.shared.tabWidth
+            let column = columnOfCaret()
+            let padding = width - (column % width)
+            super.insertText(String(repeating: " ", count: padding == 0 ? width : padding),
+                             replacementRange: selectedRange())
+        } else {
+            super.insertText("\t", replacementRange: selectedRange())
+        }
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        outdentSelection(sender)
+    }
+
+    private func columnOfCaret() -> Int {
+        let text = string as NSString
+        let caret = min(selectedRange().location, text.length)
+        let lineRange = text.lineRange(for: NSRange(location: caret, length: 0))
+        return caret - lineRange.location
+    }
+
+    // MARK: - Line commands
+
+    private func selectedLineRange() -> NSRange {
+        let text = string as NSString
+        return text.lineRange(for: selectedRange())
+    }
+
+    @objc func indentSelection(_ sender: Any?) {
+        let text = string as NSString
+        let block = selectedLineRange()
+        guard block.length > 0 || text.length == 0 else { return }
+        let unit = Settings.shared.insertsSpaces
+            ? String(repeating: " ", count: Settings.shared.tabWidth)
+            : "\t"
+        var result = ""
+        text.enumerateSubstrings(in: block, options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
+            result += unit + text.substring(with: lineRange) + "\n"
+        }
+        if result.hasSuffix("\n"), !text.substring(with: block).hasSuffix("\n") {
+            result.removeLast()
+        }
+        replace(block, with: result, selecting: NSRange(location: block.location, length: (result as NSString).length))
+    }
+
+    @objc func outdentSelection(_ sender: Any?) {
+        let text = string as NSString
+        let block = selectedLineRange()
+        guard block.length > 0 else { return }
+        let width = Settings.shared.tabWidth
+        var result = ""
+        text.enumerateSubstrings(in: block, options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
+            var line = text.substring(with: lineRange)
+            if line.hasPrefix("\t") {
+                line.removeFirst()
+            } else {
+                var removed = 0
+                while removed < width, line.hasPrefix(" ") {
+                    line.removeFirst()
+                    removed += 1
+                }
+            }
+            result += line + "\n"
+        }
+        if result.hasSuffix("\n"), !text.substring(with: block).hasSuffix("\n") {
+            result.removeLast()
+        }
+        replace(block, with: result, selecting: NSRange(location: block.location, length: (result as NSString).length))
+    }
+
+    @objc func toggleComment(_ sender: Any?) {
+        guard let prefix = lineCommentPrefix else { NSSound.beep(); return }
+        let text = string as NSString
+        let block = selectedLineRange()
+        guard block.length > 0 else { return }
+
+        var lines: [String] = []
+        text.enumerateSubstrings(in: block, options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
+            lines.append(text.substring(with: lineRange))
+        }
+        guard !lines.isEmpty else { return }
+
+        let meaningful = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let allCommented = !meaningful.isEmpty && meaningful.allSatisfy {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix(prefix)
+        }
+
+        let indentWidth = meaningful.map { $0.prefix { $0 == " " || $0 == "\t" }.count }.min() ?? 0
+
+        let transformed = lines.map { line -> String in
+            if allCommented {
+                guard let range = line.range(of: prefix) else { return line }
+                var stripped = line
+                stripped.removeSubrange(range)
+                if stripped[range.lowerBound...].hasPrefix(" ") {
+                    stripped.remove(at: range.lowerBound)
+                }
+                return stripped
+            } else {
+                if line.trimmingCharacters(in: .whitespaces).isEmpty { return line }
+                let index = line.index(line.startIndex, offsetBy: min(indentWidth, line.count))
+                return String(line[..<index]) + prefix + " " + String(line[index...])
+            }
+        }
+
+        var result = transformed.joined(separator: "\n")
+        if text.substring(with: block).hasSuffix("\n") { result += "\n" }
+        replace(block, with: result, selecting: NSRange(location: block.location, length: (result as NSString).length))
+    }
+
+    @objc func duplicateLine(_ sender: Any?) {
+        let text = string as NSString
+        let block = selectedLineRange()
+        var content = text.substring(with: block)
+        if !content.hasSuffix("\n") { content = "\n" + content }
+        let insertion = NSRange(location: NSMaxRange(block), length: 0)
+        guard shouldChangeText(in: insertion, replacementString: content) else { return }
+        textStorage?.replaceCharacters(in: insertion, with: content)
+        didChangeText()
+        setSelectedRange(NSRange(location: NSMaxRange(block), length: 0))
+    }
+
+    @objc func deleteLine(_ sender: Any?) {
+        let block = selectedLineRange()
+        guard shouldChangeText(in: block, replacementString: "") else { return }
+        textStorage?.replaceCharacters(in: block, with: "")
+        didChangeText()
+        setSelectedRange(NSRange(location: min(block.location, (string as NSString).length), length: 0))
+    }
+
+    @objc func moveLineUp(_ sender: Any?) {
+        moveLine(by: -1)
+    }
+
+    @objc func moveLineDown(_ sender: Any?) {
+        moveLine(by: 1)
+    }
+
+    private func moveLine(by offset: Int) {
+        let text = string as NSString
+        let block = selectedLineRange()
+        let selection = selectedRange()
+
+        if offset < 0 {
+            guard block.location > 0 else { return }
+            let previous = text.lineRange(for: NSRange(location: block.location - 1, length: 0))
+            let combined = NSRange(location: previous.location, length: block.length + previous.length)
+            var moving = text.substring(with: block)
+            var above = text.substring(with: previous)
+            if !moving.hasSuffix("\n") {
+                moving += "\n"
+                if above.hasSuffix("\n") { above.removeLast() }
+            }
+            let replacement = moving + above
+            replace(combined, with: replacement,
+                    selecting: NSRange(location: selection.location - previous.length, length: selection.length))
+        } else {
+            guard NSMaxRange(block) < text.length else { return }
+            let next = text.lineRange(for: NSRange(location: NSMaxRange(block), length: 0))
+            let combined = NSRange(location: block.location, length: block.length + next.length)
+            var moving = text.substring(with: block)
+            var below = text.substring(with: next)
+            if !below.hasSuffix("\n") {
+                below += "\n"
+                if moving.hasSuffix("\n") { moving.removeLast() }
+            }
+            let replacement = below + moving
+            replace(combined, with: replacement,
+                    selecting: NSRange(location: selection.location + next.length, length: selection.length))
+        }
+    }
+
+    private func replace(_ range: NSRange, with replacement: String, selecting selection: NSRange) {
+        guard shouldChangeText(in: range, replacementString: replacement) else { return }
+        textStorage?.replaceCharacters(in: range, with: replacement)
+        didChangeText()
+        let length = (string as NSString).length
+        let location = min(max(selection.location, 0), length)
+        setSelectedRange(NSRange(location: location, length: min(selection.length, length - location)))
+    }
+
+    // MARK: - Direction
+
+    /// Inserts an explicit bidi control character at the caret.
+    @objc func insertBidiControl(_ sender: Any?) {
+        guard let item = sender as? NSMenuItem,
+              let scalar = Unicode.Scalar(UInt32(item.tag)) else { return }
+        super.insertText(String(Character(scalar)), replacementRange: selectedRange())
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleComment(_:)) {
+            return lineCommentPrefix != nil
+        }
+        return super.validateMenuItem(menuItem)
+    }
+}

@@ -1,0 +1,11 @@
+# Deployment configuration
+name: jot-editor
+version: "1.0"
+replicas: 3
+enabled: true
+ports:
+  - containerPort: 8080
+    protocol: TCP
+labels:
+  app: editor
+  tier: frontend

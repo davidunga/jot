@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # macos-15 for a Swift 6 toolchain — Package.swift declares tools-version 6.0.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: make app
+
+      - name: Test
+        run: make test
+
+      - name: Zip app bundle
+        run: ditto -c -k --keepParent Jot.app Jot.app.zip
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Jot.app.zip
+          generate_release_notes: true

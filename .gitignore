@@ -1,0 +1,17 @@
+# Build output
+.build/
+Jot.app/
+Resources/Jot.icns
+Jot.app.zip
+
+# Xcode / SwiftPM
+*.xcodeproj/
+*.xcworkspace/
+.swiftpm/
+Package.pins
+
+# macOS
+.DS_Store
+
+# Claude Code worktrees and runtime state
+.claude/
