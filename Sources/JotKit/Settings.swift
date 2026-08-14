@@ -26,8 +26,17 @@ final class Settings {
             "showsLineNumbers": true,
             "tabWidth": 4,
             "insertsSpaces": true,
-            "showsInvisibleMarks": true
+            "showsInvisibleMarks": true,
+            "autosaves": true
         ])
+    }
+
+    /// Whether an edited file is written back to disk on its own. Off, saving a
+    /// file is manual again — but untitled documents are still mirrored into
+    /// the draft store either way, so nothing is ever lost by quitting.
+    var autosaves: Bool {
+        get { defaults.bool(forKey: "autosaves") }
+        set { defaults.set(newValue, forKey: "autosaves"); changed() }
     }
 
     var fontSize: CGFloat {

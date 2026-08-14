@@ -110,6 +110,7 @@ enum MenuBuilder {
         menu.addItem(.separator())
         menu.addItem(item("Save", #selector(WorkspaceViewController.saveFileAction(_:)), "s"))
         menu.addItem(item("Save As…", #selector(WorkspaceViewController.saveFileAsAction(_:)), "s", [.command, .shift]))
+        menu.addItem(item("Autosave", #selector(WorkspaceViewController.toggleAutosave(_:))))
 
         root.submenu = menu
         return root

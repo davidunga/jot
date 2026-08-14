@@ -30,7 +30,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard workspace.hasUnsavedWork() else { return true }
+        workspace.flushPendingWrites()
+        guard workspace.hasUnpreservedWork() else { return true }
         let alert = NSAlert()
         alert.messageText = "You have unsaved changes."
         alert.informativeText = "Closing this window will discard them."
@@ -41,6 +42,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // A window can also be closed out from under `windowShouldClose` — by
+        // the app terminating, say. Nothing pending goes down with it.
+        workspace.flushPendingWrites()
         AppDelegate.shared?.windowControllerWillClose(self)
     }
 }

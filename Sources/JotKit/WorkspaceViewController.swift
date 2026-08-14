@@ -201,9 +201,27 @@ final class WorkspaceViewController: NSViewController,
         refreshChrome()
     }
 
+    /// Untitled documents from the last session, back as untitled tabs. Called
+    /// for the first window the app puts on screen — and only that one, so a
+    /// second window does not open a duplicate set.
+    func restoreDrafts() {
+        let drafts = DraftStore.shared.loadAll()
+        guard !drafts.isEmpty else { return }
+        for draft in drafts {
+            // A new window arrives holding one empty untitled tab; the first
+            // draft takes it over rather than sitting behind a blank one.
+            let blank = panes.first { $0.url == nil && !$0.isDirty && $0.storage.length == 0 }
+            (blank ?? newTab(nil)).restore(draft: draft)
+        }
+        select(index: 0)
+    }
+
     func closeTab(at index: Int) {
         guard panes.indices.contains(index) else { return }
         let pane = panes[index]
+        // A file document with autosave on is written here rather than
+        // prompting about changes that were a second away from being saved.
+        pane.flushAutosave()
         guard pane.isDirty else {
             forceClose(pane: pane)
             return
@@ -234,6 +252,9 @@ final class WorkspaceViewController: NSViewController,
 
     private func forceClose(pane: EditorPane) {
         guard let index = panes.firstIndex(of: pane) else { return }
+        // Closing a tab is a deliberate discard, unlike closing the window or
+        // quitting — so the draft mirror goes with it.
+        pane.discardDraft()
         pane.removeFromSuperview()
         panes.remove(at: index)
         if panes.isEmpty {
@@ -244,9 +265,16 @@ final class WorkspaceViewController: NSViewController,
         refreshChrome()
     }
 
-    /// True when the document has no unsaved work left.
-    func hasUnsavedWork() -> Bool {
-        panes.contains { $0.isDirty }
+    /// Writes every pending autosave immediately.
+    func flushPendingWrites() {
+        panes.forEach { $0.flushAutosave() }
+    }
+
+    /// True when closing now would actually lose something. Untitled documents
+    /// are mirrored into the draft store and come back on the next launch, so
+    /// they do not count; a file edited with autosave off does.
+    func hasUnpreservedWork() -> Bool {
+        panes.contains { $0.isDirty && $0.url != nil }
     }
 
     private func refreshChrome() {
@@ -324,6 +352,10 @@ final class WorkspaceViewController: NSViewController,
     @objc func saveFileAsAction(_ sender: Any?) {
         guard let pane = currentPane else { return }
         save(pane: pane, forcingPanel: true)
+    }
+
+    @objc func toggleAutosave(_ sender: Any?) {
+        Settings.shared.autosaves.toggle()
     }
 
     @objc func closeTabAction(_ sender: Any?) {
@@ -421,6 +453,8 @@ final class WorkspaceViewController: NSViewController,
         case #selector(setLanguage(_:)):
             let id = menuItem.representedObject as? String
             menuItem.state = currentPane?.language.id == id ? .on : .off
+        case #selector(toggleAutosave(_:)):
+            menuItem.state = Settings.shared.autosaves ? .on : .off
         case #selector(toggleWrapsLines(_:)):
             menuItem.state = Settings.shared.wrapsLines ? .on : .off
         case #selector(toggleLineNumbers(_:)):
@@ -468,5 +502,9 @@ final class WorkspaceViewController: NSViewController,
 
     func editorPaneDidChangeSelection(_ pane: EditorPane) {
         statusBar.update(with: pane)
+    }
+
+    func editorPane(_ pane: EditorPane, autosaveDidFail error: Error) {
+        presentError(error, title: "Could not autosave “\(pane.title)”")
     }
 }

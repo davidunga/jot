@@ -41,7 +41,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let unsaved = windowControllers.contains { $0.workspace.hasUnsavedWork() }
+        // Autosave writes the files, the draft store keeps the untitled tabs;
+        // what is left after that is genuinely at risk.
+        windowControllers.forEach { $0.workspace.flushPendingWrites() }
+        let unsaved = windowControllers.contains { $0.workspace.hasUnpreservedWork() }
         guard unsaved else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "You have unsaved changes."
@@ -61,10 +64,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @discardableResult
     @objc func newWindow(_ sender: Any?) -> MainWindowController {
+        // Last session's untitled work belongs to whichever window opens with
+        // none already on screen: at launch, or after the user has closed them
+        // all and reopened from the Dock. Drafts already showing in a window
+        // stay where they are rather than being restored a second time.
+        let restoresDrafts = windowControllers.isEmpty
         let controller = MainWindowController()
         windowControllers.append(controller)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
+        if restoresDrafts { controller.workspace.restoreDrafts() }
         return controller
     }
 

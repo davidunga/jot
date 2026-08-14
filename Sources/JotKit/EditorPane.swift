@@ -25,6 +25,7 @@ enum LineEnding: String {
 protocol EditorPaneDelegate: AnyObject {
     func editorPaneDidChangeState(_ pane: EditorPane)
     func editorPaneDidChangeSelection(_ pane: EditorPane)
+    func editorPane(_ pane: EditorPane, autosaveDidFail error: Error)
 }
 
 /// One open document: its text stack, its view hierarchy, and everything the
@@ -45,6 +46,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     private(set) var isDirty = false
     private(set) var lineEnding: LineEnding = .lf
     private(set) var encoding: String.Encoding = .utf8
+
+    /// Where untitled work is mirrored. Injectable so tests can point a pane at
+    /// a scratch directory instead of the user's Application Support folder.
+    var draftStore: DraftStore = .shared
     /// Resolved base direction of the document as a whole. Drives which side
     /// the gutter, scroller and window chrome live on.
     private(set) var documentDirection: TextDirection = .ltr
@@ -56,6 +61,26 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
 
     private var lastEditedRange = NSRange(location: 0, length: 0)
     private var hasPendingEdit = false
+
+    /// The text as it exists wherever the document is stored — the file on disk
+    /// for a saved document, the empty string for one that has never been
+    /// saved. `isDirty` is this compared against the buffer, so undoing an edit
+    /// (or retyping the original by hand) genuinely clears the mark.
+    private var savedContents: NSString = ""
+
+    /// Quiet period after the last edit before an autosave runs…
+    private static let autosaveDelay: TimeInterval = 2
+    /// …and the longest an edit may sit unwritten while the user keeps typing
+    /// without ever pausing for that long.
+    private static let autosaveMaxDelay: TimeInterval = 15
+
+    private var autosaveTimer: Timer?
+    private var autosaveDeadline: Date?
+    private var autosaveFailureReported = false
+
+    private var draftID: UUID?
+    private var draftCreatedAt = Date().timeIntervalSince1970
+    private var draftNeedsWrite = false
 
     var language: Language {
         didSet {
@@ -82,7 +107,16 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     var toolTipText: String {
-        url?.path ?? "Unsaved document"
+        if let url { return url.path }
+        // Restored drafts all read “Untitled” in the strip, so the tooltip
+        // carries the one thing that tells them apart: their opening line.
+        // Read from a bounded prefix — this runs on every chrome refresh, and
+        // a pasted buffer can be a single enormous line.
+        let text = storage.string as NSString
+        let head = text.substring(with: NSRange(location: 0, length: min(text.length, 80)))
+        let first = head.prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
+        guard !first.isEmpty else { return "Unsaved document" }
+        return first.count < 80 ? first : "\(first)…"
     }
 
     // MARK: - Construction
@@ -139,6 +173,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
                            name: NSView.frameDidChangeNotification, object: textView)
         center.addObserver(self, selector: #selector(settingsChanged),
                            name: .jotSettingsChanged, object: nil)
+        // Switching away from Jot is as good a moment to write as a pause in
+        // typing, and a more likely one to precede the app going away.
+        center.addObserver(self, selector: #selector(applicationWillResignActive),
+                           name: NSApplication.willResignActiveNotification, object: nil)
 
         applySettings()
         apply(theme: theme)
@@ -149,6 +187,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     required init?(coder: NSCoder) { fatalError("not supported") }
 
     deinit {
+        autosaveTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -218,6 +257,13 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         applySettings()
         highlightVisible()
         needsLayout = true
+        // Turning autosave on should not wait for the next keystroke to take
+        // effect on a document that is already dirty.
+        if isDirty { scheduleAutosave() }
+    }
+
+    @objc private func applicationWillResignActive() {
+        flushAutosave()
     }
 
     private func applySettings() {
@@ -417,8 +463,25 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
 
         setContents(normalized)
         self.url = url
-        isDirty = false
+        discardDraft()
+        markClean()
         language = Languages.detect(url: url, contents: normalized)
+        textView.undoManager?.removeAllActions()
+        delegate?.editorPaneDidChangeState(self)
+    }
+
+    /// Reopens a document from the draft store as an untitled tab. The clean
+    /// baseline stays empty: a draft has never been saved anywhere the user can
+    /// see, so it comes back still marked unsaved.
+    func restore(draft: DraftStore.Draft) {
+        setContents(draft.text)
+        draftID = draft.id
+        draftCreatedAt = draft.createdAt
+        draftNeedsWrite = false
+        savedContents = ""
+        updateDirtyState()
+        language = Languages.named(draft.languageID) ?? Languages.plain
+        directionMode = DirectionMode(rawValue: draft.direction) ?? .auto
         textView.undoManager?.removeAllActions()
         delegate?.editorPaneDidChangeState(self)
     }
@@ -453,12 +516,128 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         }
         try text.write(to: destination, atomically: true, encoding: encoding)
         url = destination
-        isDirty = false
+        markClean()
+        // The document lives somewhere real now, so the draft mirror is dead
+        // weight — and would otherwise reappear as a duplicate untitled tab.
+        discardDraft()
         if language.id == "plain" {
             language = Languages.detect(url: destination, contents: storage.string)
         }
         delegate?.editorPaneDidChangeState(self)
         return destination
+    }
+
+    // MARK: - Dirty state
+
+    /// Records the current text as what is on disk. Everything after this is
+    /// measured against it.
+    private func markClean() {
+        // An explicit copy: `storage.string` can hand back the storage's own
+        // mutable backing string, which would then track every later edit.
+        savedContents = NSString(string: storage.string)
+        isDirty = false
+        autosaveFailureReported = false
+    }
+
+    private func updateDirtyState() {
+        let text = storage.string as NSString
+        // Compared byte for byte rather than "has been edited at all": undo it,
+        // or retype the original by hand, and the document is clean again. The
+        // length test keeps the usual case — text got longer or shorter — free.
+        isDirty = text.length != savedContents.length || !text.isEqual(savedContents)
+    }
+
+    // MARK: - Autosave
+
+    /// Debounced: each edit pushes the write back, but never past
+    /// `autosaveMaxDelay` from the first unwritten one, so an uninterrupted
+    /// burst of typing still reaches disk.
+    private func scheduleAutosave() {
+        let now = Date()
+        let deadline = autosaveDeadline ?? now.addingTimeInterval(EditorPane.autosaveMaxDelay)
+        autosaveDeadline = deadline
+
+        autosaveTimer?.invalidate()
+        let timer = Timer(fire: min(now.addingTimeInterval(EditorPane.autosaveDelay), deadline),
+                          interval: 0, repeats: false) { [weak self] _ in
+            self?.autosave()
+        }
+        // `.common`, so the write still happens while a menu is open or the
+        // view is mid-scroll.
+        RunLoop.main.add(timer, forMode: .common)
+        autosaveTimer = timer
+    }
+
+    /// Writes anything outstanding right now: the file itself for a saved
+    /// document, the draft mirror for an untitled one. Called when waiting for
+    /// the timer is no longer an option — the window is closing, the app is
+    /// quitting or going to the background.
+    func flushAutosave() {
+        autosave(force: true)
+    }
+
+    private func autosave(force: Bool = false) {
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
+        autosaveDeadline = nil
+
+        // Text still being composed — an IME candidate, say — is not part of
+        // the document yet, so the timer lets it be: committing it fires
+        // another change, which schedules the write again. A forced flush has
+        // no later chance, and half-composed text beats none.
+        guard force || !textView.hasMarkedText() else { return }
+
+        guard url != nil else {
+            writeDraft()
+            return
+        }
+        guard isDirty, Settings.shared.autosaves else { return }
+        do {
+            try save()
+        } catch {
+            // Once per failing document: a file on a volume that has gone away
+            // would otherwise raise a sheet every couple of seconds.
+            guard !autosaveFailureReported else { return }
+            autosaveFailureReported = true
+            delegate?.editorPane(self, autosaveDidFail: error)
+        }
+    }
+
+    // MARK: - Drafts
+
+    /// Mirrors an untitled document into the draft store. This happens whatever
+    /// the autosave preference says: the preference governs writing to the
+    /// user's own files, not keeping their scratch buffers alive.
+    private func writeDraft() {
+        guard url == nil else { return }
+        let text = storage.string
+        guard !text.isEmpty else {
+            discardDraft()
+            return
+        }
+        guard draftNeedsWrite else { return }
+
+        let id = draftID ?? UUID()
+        do {
+            try draftStore.write(DraftStore.Draft(id: id,
+                                                  text: text,
+                                                  languageID: language.id,
+                                                  direction: directionMode.rawValue,
+                                                  createdAt: draftCreatedAt))
+            draftID = id
+            draftNeedsWrite = false
+        } catch {
+            // There is nothing useful to say to the user about a scratch
+            // buffer's mirror; the next edit tries again.
+        }
+    }
+
+    /// Drops the mirror — the document is either saved somewhere real now, or
+    /// the user has thrown it away.
+    func discardDraft() {
+        if let draftID { draftStore.remove(id: draftID) }
+        draftID = nil
+        draftNeedsWrite = false
     }
 
     // MARK: - Navigation
@@ -501,7 +680,9 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     // MARK: - NSTextViewDelegate
 
     func textDidChange(_ notification: Notification) {
-        isDirty = true
+        updateDirtyState()
+        draftNeedsWrite = true
+        scheduleAutosave()
         if hasPendingEdit {
             hasPendingEdit = false
             if directionMode == .auto {
