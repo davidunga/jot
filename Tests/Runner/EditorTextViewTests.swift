@@ -161,6 +161,44 @@ func editorTextViewTests() {
             expectEqual(view.string, "a\u{200F}b")
         }
 
+        test("the context menu drops the stock text-processing submenus") {
+            let view = makeTextView("hello world")
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                                  styleMask: [.titled], backing: .buffered, defer: true)
+            window.contentView?.addSubview(view)
+            view.setSelectedRange(NSRange(location: 0, length: 5))
+
+            let click = NSEvent.mouseEvent(with: .rightMouseDown,
+                                           location: NSPoint(x: 100, y: 100),
+                                           modifierFlags: [], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil,
+                                           eventNumber: 0, clickCount: 1, pressure: 1)
+            guard let click, let menu = view.menu(for: click) else {
+                check(false, "no context menu to inspect")
+                return
+            }
+
+            func actions(in menu: NSMenu) -> [Selector] {
+                menu.items.flatMap { item -> [Selector] in
+                    (item.action.map { [$0] } ?? []) + (item.submenu.map(actions) ?? [])
+                }
+            }
+            let present = Set(actions(in: menu))
+            for gone in [#selector(NSText.showGuessPanel(_:)),
+                         #selector(NSTextView.toggleSmartInsertDelete(_:)),
+                         #selector(NSTextView.startSpeaking(_:)),
+                         #selector(NSTextView.changeLayoutOrientation(_:))] {
+                expectFalse(present.contains(gone), "\(gone) should be gone from the context menu")
+            }
+            // Editing commands are untouched.
+            expectTrue(present.contains(#selector(NSText.copy(_:))), "Copy survives")
+
+            expectFalse(menu.items.last?.isSeparatorItem ?? false, "no separator left dangling")
+            let adjacent = zip(menu.items, menu.items.dropFirst())
+                .contains { $0.isSeparatorItem && $1.isSeparatorItem }
+            expectFalse(adjacent, "no doubled separators")
+        }
+
         test("comment toggle is unavailable without a comment syntax") {
             let view = makeTextView("text", language: Languages.plain)
             let item = NSMenuItem(title: "Toggle Comment",

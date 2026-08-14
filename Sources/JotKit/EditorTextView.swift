@@ -378,4 +378,77 @@ final class EditorTextView: NSTextView {
         }
         return super.validateMenuItem(menuItem)
     }
+
+    // MARK: - Context menu
+
+    /// Commands identifying the stock submenus a code editor does without.
+    /// Spelling, substitutions and data detection are already switched off in
+    /// `configureForCode`, so their menus only offered to switch them back on.
+    ///
+    /// Matched on the commands *inside* each submenu rather than on its title:
+    /// titles are localized, and the item identifiers AppKit hands out are
+    /// renumbered between releases.
+    private static let retiredCommands: Set<Selector> = [
+        // Spelling and Grammar
+        #selector(NSText.showGuessPanel(_:)),
+        #selector(NSText.checkSpelling(_:)),
+        #selector(NSTextView.toggleContinuousSpellChecking(_:)),
+        #selector(NSTextView.toggleGrammarChecking(_:)),
+        #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)),
+        // Substitutions
+        #selector(NSTextView.orderFrontSubstitutionsPanel(_:)),
+        #selector(NSTextView.toggleSmartInsertDelete(_:)),
+        #selector(NSTextView.toggleAutomaticQuoteSubstitution(_:)),
+        #selector(NSTextView.toggleAutomaticDashSubstitution(_:)),
+        #selector(NSTextView.toggleAutomaticLinkDetection(_:)),
+        #selector(NSTextView.toggleAutomaticDataDetection(_:)),
+        #selector(NSTextView.toggleAutomaticTextReplacement(_:)),
+        // Speech
+        #selector(NSTextView.startSpeaking(_:)),
+        #selector(NSTextView.stopSpeaking(_:)),
+        // Layout Orientation — Jot resolves direction per paragraph from the
+        // text itself, and offers the overrides in the Text menu.
+        #selector(NSTextView.changeLayoutOrientation(_:))
+    ]
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let menu = super.menu(for: event) else { return nil }
+        for item in menu.items.reversed() where isRetired(item) {
+            menu.removeItem(item)
+        }
+        tidySeparators(in: menu)
+        return menu
+    }
+
+    private func isRetired(_ item: NSMenuItem) -> Bool {
+        if let action = item.action, Self.retiredCommands.contains(action) { return true }
+        // AutoFill is built from private selectors with no stable identifier,
+        // which leaves a name to go on and nothing else. The test simply finds
+        // nothing on the systems that do not offer it.
+        let names = [item.action.map(NSStringFromSelector) ?? "", item.identifier?.rawValue ?? ""]
+        if names.contains(where: { $0.range(of: "autofill", options: .caseInsensitive) != nil }) {
+            return true
+        }
+        // A submenu goes when what it exists to offer has gone.
+        return item.submenu?.items.contains(where: isRetired) ?? false
+    }
+
+    /// Drops the separators the removals stranded: any at the very ends, and
+    /// the second of any adjacent pair.
+    private func tidySeparators(in menu: NSMenu) {
+        var index = 0
+        var previousWasSeparator = true
+        while index < menu.items.count {
+            let isSeparator = menu.items[index].isSeparatorItem
+            if isSeparator, previousWasSeparator {
+                menu.removeItem(at: index)
+                continue
+            }
+            previousWasSeparator = isSeparator
+            index += 1
+        }
+        while let last = menu.items.last, last.isSeparatorItem {
+            menu.removeItem(last)
+        }
+    }
 }
