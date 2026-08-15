@@ -4,10 +4,18 @@ extension Notification.Name {
     static let jotSettingsChanged = Notification.Name("JotSettingsChanged")
 }
 
-enum ThemePreference: String {
+enum ThemePreference: String, CaseIterable {
     case system
     case dark
     case light
+
+    var name: String {
+        switch self {
+        case .system: return "System"
+        case .dark: return "Dark"
+        case .light: return "Light"
+        }
+    }
 }
 
 /// Small persisted preference store. Anything that changes appearance posts a

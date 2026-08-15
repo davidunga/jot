@@ -10,6 +10,7 @@ if !benchmarkOnly {
     invisibleMarkTests()
     highlighterTests()
     editorTextViewTests()
+    menuTests()
     documentStateTests()
 
     print("\n\(Harness.testCount) tests, \(Harness.checkCount) checks, \(Harness.failures.count) failures")

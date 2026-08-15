@@ -85,10 +85,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     var language: Language {
         didSet {
             highlighter.language = language
-            textView.indentUnit = language.indentUnit == "\t"
-                ? "\t"
-                : String(repeating: " ", count: Settings.shared.tabWidth)
-            textView.lineCommentPrefix = language.commentPrefix
+            applyLanguageRules()
             highlightVisible()
             delegate?.editorPaneDidChangeState(self)
         }
@@ -271,12 +268,21 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         font = EditorFont.monospaced(size: settings.fontSize)
         gutter.font = EditorFont.monospaced(size: max(9, settings.fontSize - 2))
         layoutManager.showsInvisibleMarks = settings.showsInvisibleMarks
-        textView.indentUnit = language.indentUnit == "\t"
-            ? "\t"
-            : String(repeating: " ", count: settings.tabWidth)
+        applyLanguageRules()
         rebuildTextAttributes()
         needsLayout = true
         gutter.needsDisplay = true
+    }
+
+    /// Pushes the language's editing rules into the text view. Called for a
+    /// change of language and for a change of settings alike — the indent unit
+    /// is the one rule that depends on both.
+    private func applyLanguageRules() {
+        textView.indentUnit = language.indentUnit == "\t"
+            ? "\t"
+            : String(repeating: " ", count: Settings.shared.tabWidth)
+        textView.lineCommentPrefix = language.commentPrefix
+        textView.colonOpensBlock = language.colonOpensBlock
     }
 
     /// Rebuilds the font, tab stops and the two paragraph styles, then

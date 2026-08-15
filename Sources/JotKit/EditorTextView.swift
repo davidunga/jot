@@ -6,6 +6,8 @@ final class EditorTextView: NSTextView {
     var theme: Theme = .dark
     var indentUnit: String = "    "
     var lineCommentPrefix: String?
+    /// See `Language.colonOpensBlock`.
+    var colonOpensBlock = false
 
     private static let pairs: [Character: Character] = [
         "(": ")", "[": "]", "{": "}", "\"": "\"", "'": "'", "`": "`"
@@ -152,7 +154,8 @@ final class EditorTextView: NSTextView {
         while cursor >= lineRange.location, cursor < text.length {
             let unit = text.character(at: cursor)
             if unit == 0x20 || unit == 0x09 { cursor -= 1; continue }
-            opensBlock = unit == 0x7B || unit == 0x5B || unit == 0x28 || unit == 0x3A
+            opensBlock = unit == 0x7B || unit == 0x5B || unit == 0x28
+                || (unit == 0x3A && colonOpensBlock)
             break
         }
 
@@ -413,29 +416,45 @@ final class EditorTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let menu = super.menu(for: event) else { return nil }
+        Self.prune(menu)
+        return menu
+    }
+
+    /// Strips the retired commands out of a context menu and tidies up after
+    /// them. Static so the tests can hand it a menu of their own: the items
+    /// worth checking are the ones AppKit only offers on a live, focused
+    /// window, which no headless test has.
+    static func prune(_ menu: NSMenu) {
         for item in menu.items.reversed() where isRetired(item) {
             menu.removeItem(item)
         }
         tidySeparators(in: menu)
-        return menu
     }
 
-    private func isRetired(_ item: NSMenuItem) -> Bool {
-        if let action = item.action, Self.retiredCommands.contains(action) { return true }
-        // AutoFill is built from private selectors with no stable identifier,
-        // which leaves a name to go on and nothing else. The test simply finds
-        // nothing on the systems that do not offer it.
-        let names = [item.action.map(NSStringFromSelector) ?? "", item.identifier?.rawValue ?? ""]
-        if names.contains(where: { $0.range(of: "autofill", options: .caseInsensitive) != nil }) {
-            return true
-        }
+    private static func isRetired(_ item: NSMenuItem) -> Bool {
+        if let action = item.action, retiredCommands.contains(action) { return true }
+        // AutoFill offers to type a password or an address into a source file.
+        // It is built from private selectors with no stable identifier, and it
+        // arrives as a submenu that AppKit fills in only once it is opened — so
+        // neither the command test above nor the submenu test below sees it,
+        // and its own name is the one durable handle on it.
+        let names = [item.title,
+                     item.action.map(NSStringFromSelector) ?? "",
+                     item.identifier?.rawValue ?? ""]
+        if names.contains(where: { squeezed($0).contains("autofill") }) { return true }
         // A submenu goes when what it exists to offer has gone.
         return item.submenu?.items.contains(where: isRetired) ?? false
     }
 
+    /// Lowercased with the spacing removed, so “AutoFill” and “Auto Fill” are
+    /// the same word.
+    private static func squeezed(_ text: String) -> String {
+        text.lowercased().filter { !$0.isWhitespace }
+    }
+
     /// Drops the separators the removals stranded: any at the very ends, and
     /// the second of any adjacent pair.
-    private func tidySeparators(in menu: NSMenu) {
+    private static func tidySeparators(in menu: NSMenu) {
         var index = 0
         var previousWasSeparator = true
         while index < menu.items.count {

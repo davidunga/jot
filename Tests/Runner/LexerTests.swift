@@ -150,6 +150,17 @@ func lexerTests() {
             expectEqual(kindOf(tokens, #""x""#), .string)
         }
 
+        test("plain text is not run through the code scanner") {
+            let source = "Meeting notes (2024): item one — see helper(x), 0x1F, \"quoted\".\n// not a comment"
+            let tokens = tokenizeAll(source, Languages.plain)
+            expectTrue(tokens.isEmpty, "plain text produced \(tokens.count) tokens: \(tokens.map(\.text))")
+        }
+
+        test("plain text still flags invisible directional controls") {
+            let tokens = tokenizeAll("an \u{202E}innocent\u{202C} line", Languages.plain)
+            expectEqual(tokens.map(\.kind), [.bidiControl, .bidiControl])
+        }
+
         test("bidi controls in code context are tokenized") {
             let tokens = tokenizeAll("let a\u{202E} = \u{200F}1", swift)
             expectEqual(tokens.filter { $0.kind == .bidiControl }.count, 2)

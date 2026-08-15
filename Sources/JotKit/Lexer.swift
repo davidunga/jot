@@ -81,6 +81,8 @@ final class Lexer {
     /// UTF-16 offset of `buffer[0]`.
     func scanLine(_ buffer: UnsafePointer<UInt16>, from: Int, to: Int, base: Int, state: inout LineState) {
         switch language.style {
+        case .plain:
+            scanPlain(buffer, from, to, base)
         case .code:
             scanCode(buffer, from, to, base, &state)
         case .markup:
@@ -179,6 +181,22 @@ final class Lexer {
             if language.types.contains(word) { return .type }
             if language.constants.contains(word) { return .constant }
             return .plain
+        }
+    }
+
+    // MARK: - Plain text
+
+    /// Nothing here is syntax, so nothing here gets a colour — with one
+    /// exception. The invisible directional controls are flagged whatever the
+    /// document claims to be: an unpaired RLO reorders a line of prose exactly
+    /// as thoroughly as it reorders a line of code.
+    private func scanPlain(_ b: UnsafePointer<UInt16>, _ lineStart: Int, _ lineEnd: Int, _ base: Int) {
+        var i = lineStart
+        while i < lineEnd {
+            if b[i] >= 0x061C, BiDi.isControl(UInt32(b[i])) {
+                emit(base + i, 1, .bidiControl)
+            }
+            i += 1
         }
     }
 

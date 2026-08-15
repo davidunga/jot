@@ -11,8 +11,9 @@ private func makeTextView(_ source: String, language: Language = Languages.named
     let textView = EditorTextView(frame: NSRect(x: 0, y: 0, width: 900, height: 600),
                                   textContainer: container)
     textView.configureForCode()
-    textView.indentUnit = "    "
+    textView.indentUnit = language.indentUnit == "\t" ? "\t" : "    "
     textView.lineCommentPrefix = language.commentPrefix
+    textView.colonOpensBlock = language.colonOpensBlock
     return textView
 }
 
@@ -72,6 +73,22 @@ func editorTextViewTests() {
             view.setSelectedRange(NSRange(location: 14, length: 0))
             view.insertNewline(nil)
             expectEqual(view.string, "    func f() {\n        ")
+        }
+
+        test("newline after a colon indents only where a colon opens a block") {
+            let python = makeTextView("def f():", language: Languages.named("python")!)
+            python.setSelectedRange(NSRange(location: 8, length: 0))
+            python.insertNewline(nil)
+            expectEqual(python.string, "def f():\n    ")
+
+            // A trailing colon in a brace language is a `case` label, a type
+            // annotation or a key — none of which open anything.
+            for language in [Languages.named("swift")!, Languages.named("css")!, Languages.plain] {
+                let view = makeTextView("    case .a:", language: language)
+                view.setSelectedRange(NSRange(location: 12, length: 0))
+                view.insertNewline(nil)
+                expectEqual(view.string, "    case .a:\n    ", language.name)
+            }
         }
 
         test("newline between a brace pair opens a block") {
@@ -197,6 +214,25 @@ func editorTextViewTests() {
             let adjacent = zip(menu.items, menu.items.dropFirst())
                 .contains { $0.isSeparatorItem && $1.isSeparatorItem }
             expectFalse(adjacent, "no doubled separators")
+        }
+
+        // AppKit only offers AutoFill on a focused window, so it never reaches
+        // the menu a headless test can build. The filter is exercised directly
+        // instead, on a stand-in shaped the way AppKit builds the real one: a
+        // submenu whose contents arrive only once it is opened.
+        test("the context menu drops AutoFill") {
+            let menu = NSMenu()
+            menu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: ""))
+            menu.addItem(.separator())
+            for title in ["AutoFill", "Auto Fill"] {
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.submenu = NSMenu(title: title)
+                menu.addItem(item)
+            }
+
+            EditorTextView.prune(menu)
+
+            expectEqual(menu.items.map(\.title), ["Copy"])
         }
 
         test("comment toggle is unavailable without a comment syntax") {

@@ -20,7 +20,11 @@ struct MultiString {
 
 /// How a file is scanned. Most languages share the generic C-family-ish
 /// tokenizer; markup and Markdown are different enough to need their own.
+/// `plain` is the absence of a language, not a language whose rules happen to
+/// be empty — running the code scanner over prose colours its punctuation,
+/// numbers and any word followed by a bracket.
 enum ScanStyle {
+    case plain
     case code
     case markup
     case markdown
@@ -65,6 +69,11 @@ struct Language {
 
     var indentUnit: String = "    "
     var commentPrefix: String? = nil
+    /// A line ending in `:` opens an indented block. True where indentation
+    /// *is* the block structure — Python, YAML — and false in brace languages,
+    /// where a trailing colon marks a `case` label or a key and the block it
+    /// belongs to is delimited by something else.
+    var colonOpensBlock = false
 
     // Precomputed for the hot loop.
     fileprivate(set) var maxLineCommentLength = 0
@@ -87,6 +96,7 @@ enum Languages {
 
     static let plain: Language = {
         var l = Language(id: "plain", name: "Plain Text")
+        l.style = .plain
         l.finalize()
         return l
     }()

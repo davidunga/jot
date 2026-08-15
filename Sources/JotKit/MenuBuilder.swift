@@ -178,7 +178,15 @@ enum MenuBuilder {
         menu.addItem(item("Line Numbers", #selector(WorkspaceViewController.toggleLineNumbers(_:))))
         menu.addItem(item("Show Invisible Marks", #selector(WorkspaceViewController.toggleInvisibleMarks(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Switch Theme", #selector(WorkspaceViewController.cycleTheme(_:)), "t", [.command, .control]))
+
+        let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        let themeMenu = NSMenu(title: "Theme")
+        let setTheme = #selector(WorkspaceViewController.setThemePreference(_:))
+        for preference in [ThemePreference.system, .light, .dark] {
+            themeMenu.addItem(item(preference.name, setTheme, "", [], represented: preference.rawValue))
+        }
+        themeItem.submenu = themeMenu
+        menu.addItem(themeItem)
 
         root.submenu = menu
         return root

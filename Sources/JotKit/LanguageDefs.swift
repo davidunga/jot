@@ -53,6 +53,7 @@ extension Languages {
         python.quotes = u16("\"'")
         python.multiStrings = [MultiString("\"\"\""), MultiString("'''")]
         python.attributeSigils = [at]
+        python.colonOpensBlock = true
         python.keywords = words("""
         and as assert async await break class continue def del elif else except finally for from global \
         if import in is lambda nonlocal not or pass raise return try while with yield match case type
@@ -291,6 +292,7 @@ extension Languages {
         yaml.quotes = u16("\"'")
         yaml.identifierExtras = [dash]
         yaml.identBeforeColonIsProperty = true
+        yaml.colonOpensBlock = true
         yaml.indentUnit = "  "
         yaml.constants = words("true false null yes no on off True False Null ~")
         out.append(yaml)

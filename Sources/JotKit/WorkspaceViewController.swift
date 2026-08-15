@@ -438,12 +438,11 @@ final class WorkspaceViewController: NSViewController,
         Settings.shared.showsInvisibleMarks.toggle()
     }
 
-    @objc func cycleTheme(_ sender: Any?) {
-        switch Settings.shared.themePreference {
-        case .system: Settings.shared.themePreference = .dark
-        case .dark: Settings.shared.themePreference = .light
-        case .light: Settings.shared.themePreference = .system
-        }
+    @objc func setThemePreference(_ sender: Any?) {
+        guard let item = sender as? NSMenuItem,
+              let raw = item.representedObject as? String,
+              let preference = ThemePreference(rawValue: raw) else { return }
+        Settings.shared.themePreference = preference
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -453,6 +452,9 @@ final class WorkspaceViewController: NSViewController,
         case #selector(setLanguage(_:)):
             let id = menuItem.representedObject as? String
             menuItem.state = currentPane?.language.id == id ? .on : .off
+        case #selector(setThemePreference(_:)):
+            let raw = menuItem.representedObject as? String
+            menuItem.state = Settings.shared.themePreference.rawValue == raw ? .on : .off
         case #selector(toggleAutosave(_:)):
             menuItem.state = Settings.shared.autosaves ? .on : .off
         case #selector(toggleWrapsLines(_:)):
