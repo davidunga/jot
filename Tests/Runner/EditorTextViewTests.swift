@@ -11,7 +11,9 @@ private func makeTextView(_ source: String, language: Language = Languages.named
     let textView = EditorTextView(frame: NSRect(x: 0, y: 0, width: 900, height: 600),
                                   textContainer: container)
     textView.configureForCode()
-    textView.indentUnit = language.indentUnit == "\t" ? "\t" : "    "
+    // Fixed rather than derived from the preferences, so the editing tests
+    // read the same however the tab settings are configured.
+    textView.indentUnit = "    "
     textView.lineCommentPrefix = language.commentPrefix
     textView.colonOpensBlock = language.colonOpensBlock
     return textView
@@ -122,6 +124,23 @@ func editorTextViewTests() {
             view.setSelectedRange(NSRange(location: 0, length: 15))
             view.toggleComment(nil)
             expectEqual(view.string, "    // a\n    //     b\n")
+        }
+
+        test("indentation is a tab, except where the language forbids one") {
+            let pane = EditorPane(theme: .dark)
+            expectEqual(pane.textView.indentUnit, "\t", "a tab out of the box")
+
+            pane.language = Languages.named("yaml")!
+            expectEqual(pane.textView.indentUnit, "  ", "a tab in YAML indentation is a parse error")
+
+            pane.language = Languages.named("python")!
+            expectEqual(pane.textView.indentUnit, "\t")
+
+            // …and the auto-indent on Return goes through the same unit.
+            pane.setContents("def f():")
+            pane.textView.setSelectedRange(NSRange(location: 8, length: 0))
+            pane.textView.insertNewline(nil)
+            expectEqual(pane.storage.string, "def f():\n\t")
         }
 
         test("shift right and shift left") {

@@ -32,8 +32,8 @@ final class Settings {
             "theme": ThemePreference.system.rawValue,
             "wrapsLines": false,
             "showsLineNumbers": true,
-            "tabWidth": 4,
-            "insertsSpaces": true,
+            "tabWidth": 2,
+            "insertsSpaces": false,
             "showsInvisibleMarks": true,
             "autosaves": true
         ])

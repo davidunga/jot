@@ -17,6 +17,9 @@ final class EditorLayoutManager: NSLayoutManager {
     var markerColor: NSColor = .systemRed
     var subtleMarkerColor: NSColor = .systemGray
     var showsInvisibleMarks = true
+    /// Width of one character in the editor's monospaced face, used as the
+    /// stub that stands in for a selected line break.
+    var characterAdvance: CGFloat = 0
 
     /// Marking policy, kept separate from drawing so it can be tested and so it
     /// applies uniformly — a control hidden inside a string literal or a
@@ -42,6 +45,78 @@ final class EditorLayoutManager: NSLayoutManager {
             }
         }
         return marks
+    }
+
+    /// Cocoa fills a selected line out to the trailing edge of the text
+    /// container. In a document that does not wrap that container is ten
+    /// million points wide, so every fully selected line reads as a solid band
+    /// across the window rather than as selected text. Each fill is trimmed
+    /// here to the run of text its line actually holds, plus one character of
+    /// stub where the line break is itself inside the selection — without
+    /// which a blank line in the middle of a selection would show nothing at
+    /// all.
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>,
+                                          count rectCount: Int,
+                                          forCharacterRange charRange: NSRange,
+                                          color: NSColor) {
+        guard let textView = firstTextView else {
+            super.fillBackgroundRectArray(rectArray, count: rectCount,
+                                          forCharacterRange: charRange, color: color)
+            return
+        }
+
+        // The incoming rectangles are in the view's coordinates; line fragments
+        // are in the container's.
+        let origin = textView.textContainerOrigin
+        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+
+        // Per line: the full-height band it occupies, and the horizontal span
+        // its text runs across.
+        var lines: [(band: NSRect, text: NSRect)] = []
+
+        func add(band: NSRect, used: NSRect, characterIndex: Int) {
+            var text = used.offsetBy(dx: origin.x, dy: origin.y)
+            if isRightToLeft(characterAt: characterIndex) {
+                text.origin.x -= characterAdvance
+            }
+            text.size.width += characterAdvance
+            lines.append((band.offsetBy(dx: origin.x, dy: origin.y), text))
+        }
+
+        enumerateLineFragments(forGlyphRange: glyphs) { [unowned self] fragment, used, _, range, _ in
+            let characters = self.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            add(band: fragment, used: used, characterIndex: characters.location)
+        }
+        // The blank line a document ending in a newline leaves behind has no
+        // fragment of its own to enumerate.
+        if extraLineFragmentTextContainer != nil {
+            add(band: extraLineFragmentRect, used: extraLineFragmentUsedRect,
+                characterIndex: (textStorage?.length ?? 1) - 1)
+        }
+
+        color.set()
+        for index in 0..<rectCount {
+            let rect = rectArray[index]
+            for line in lines {
+                // Vertical extent from the line, horizontal from its text —
+                // one fill rectangle can span several lines at once.
+                let band = rect.intersection(line.band)
+                guard !band.isEmpty else { continue }
+                let piece = band.intersection(NSRect(x: line.text.minX, y: band.minY,
+                                                     width: line.text.width, height: band.height))
+                guard !piece.isEmpty else { continue }
+                piece.fill()
+            }
+        }
+    }
+
+    /// Which side of the line its text sits on, and so which side the stub for
+    /// a selected line break belongs on.
+    private func isRightToLeft(characterAt index: Int) -> Bool {
+        guard let storage = textStorage, index >= 0, index < storage.length else { return false }
+        let style = storage.attribute(.paragraphStyle, at: index,
+                                      effectiveRange: nil) as? NSParagraphStyle
+        return style?.baseWritingDirection == .rightToLeft
     }
 
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {

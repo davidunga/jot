@@ -278,9 +278,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// change of language and for a change of settings alike — the indent unit
     /// is the one rule that depends on both.
     private func applyLanguageRules() {
-        textView.indentUnit = language.indentUnit == "\t"
-            ? "\t"
-            : String(repeating: " ", count: Settings.shared.tabWidth)
+        let settings = Settings.shared
+        textView.indentUnit = settings.insertsSpaces || language.forbidsTabIndent
+            ? String(repeating: " ", count: settings.tabWidth)
+            : "\t"
         textView.lineCommentPrefix = language.commentPrefix
         textView.colonOpensBlock = language.colonOpensBlock
     }
@@ -289,6 +290,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// re-applies them across the document.
     private func rebuildTextAttributes() {
         let advance = max(("0" as NSString).size(withAttributes: [.font: font]).width, 1)
+        layoutManager.characterAdvance = advance
 
         func makeStyle(_ direction: NSWritingDirection) -> NSParagraphStyle {
             let style = NSMutableParagraphStyle()
@@ -403,16 +405,6 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
             cursor = max(NSMaxRange(paragraph), cursor + 1)
         }
         storage.endEditing()
-    }
-
-    /// Direction of the paragraph the caret is in, for the status bar.
-    var caretParagraphDirection: TextDirection {
-        let text = storage.string as NSString
-        guard text.length > 0 else { return documentDirection }
-        let caret = min(textView.selectedRange().location, text.length)
-        let paragraph = text.paragraphRange(for: NSRange(location: caret, length: 0))
-        let direction = BiDi.firstStrongDirection(in: text, range: paragraph)
-        return direction == .neutral ? documentDirection : direction
     }
 
     // MARK: - Highlighting

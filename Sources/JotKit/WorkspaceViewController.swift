@@ -491,11 +491,6 @@ final class WorkspaceViewController: NSViewController,
         applyLanguage(id: id)
     }
 
-    func statusBar(_ bar: StatusBarView, didSelectDirection mode: DirectionMode) {
-        currentPane?.directionMode = mode
-        refreshChrome()
-    }
-
     // MARK: - EditorPaneDelegate
 
     func editorPaneDidChangeState(_ pane: EditorPane) {

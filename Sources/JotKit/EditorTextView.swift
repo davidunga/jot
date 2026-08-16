@@ -184,15 +184,16 @@ final class EditorTextView: NSTextView {
             indentSelection(sender)
             return
         }
-        if Settings.shared.insertsSpaces {
-            let width = Settings.shared.tabWidth
-            let column = columnOfCaret()
-            let padding = width - (column % width)
-            super.insertText(String(repeating: " ", count: padding == 0 ? width : padding),
-                             replacementRange: selectedRange())
-        } else {
+        guard indentUnit != "\t" else {
             super.insertText("\t", replacementRange: selectedRange())
+            return
         }
+        // Spaces land on the next tab stop rather than always inserting a
+        // whole unit, so a Tab out of column 3 with a width of 4 costs 1.
+        let width = indentUnit.count
+        let padding = width - (columnOfCaret() % width)
+        super.insertText(String(repeating: " ", count: padding == 0 ? width : padding),
+                         replacementRange: selectedRange())
     }
 
     override func insertBacktab(_ sender: Any?) {
@@ -217,9 +218,7 @@ final class EditorTextView: NSTextView {
         let text = string as NSString
         let block = selectedLineRange()
         guard block.length > 0 || text.length == 0 else { return }
-        let unit = Settings.shared.insertsSpaces
-            ? String(repeating: " ", count: Settings.shared.tabWidth)
-            : "\t"
+        let unit = indentUnit
         var result = ""
         text.enumerateSubstrings(in: block, options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
             result += unit + text.substring(with: lineRange) + "\n"
@@ -234,7 +233,9 @@ final class EditorTextView: NSTextView {
         let text = string as NSString
         let block = selectedLineRange()
         guard block.length > 0 else { return }
-        let width = Settings.shared.tabWidth
+        // A tab comes off whole; spaces come off one indent's worth at a time,
+        // which for a tab-indented document is whatever a tab is drawn as.
+        let width = indentUnit == "\t" ? Settings.shared.tabWidth : indentUnit.count
         var result = ""
         text.enumerateSubstrings(in: block, options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
             var line = text.substring(with: lineRange)

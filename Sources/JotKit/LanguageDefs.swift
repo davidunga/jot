@@ -140,7 +140,6 @@ extension Languages {
         go.quotes = u16("\"'")
         go.multiStrings = [MultiString("`", escapes: false)]
         go.capitalizedAreTypes = true
-        go.indentUnit = "\t"
         go.keywords = words("""
         break case chan const continue default defer else fallthrough for func go goto if import \
         interface map package range return select struct switch type var
@@ -272,7 +271,6 @@ extension Languages {
         shell.lineComments = [u16("#")]
         shell.quotes = u16("\"'")
         shell.identifierExtras = [dash]
-        shell.indentUnit = "  "
         shell.keywords = words("""
         if then else elif fi case esac for while until do done in function select time coproc return \
         break continue local export readonly declare typeset unset shift source alias eval exec exit trap set
@@ -293,7 +291,7 @@ extension Languages {
         yaml.identifierExtras = [dash]
         yaml.identBeforeColonIsProperty = true
         yaml.colonOpensBlock = true
-        yaml.indentUnit = "  "
+        yaml.forbidsTabIndent = true
         yaml.constants = words("true false null yes no on off True False Null ~")
         out.append(yaml)
 
@@ -316,7 +314,6 @@ extension Languages {
         css.quotes = u16("\"'")
         css.identifierExtras = [dash, at, dollar]
         css.identBeforeColonIsProperty = true
-        css.indentUnit = "  "
         css.keywords = words("""
         @media @import @charset @font-face @keyframes @supports @page @namespace @layer @container \
         @property @use @mixin @include @extend @function @return @if @else @each @for @while \
@@ -372,7 +369,6 @@ extension Languages {
         html.blockOpen = u16("<!--"); html.blockClose = u16("-->")
         html.quotes = u16("\"'")
         html.identifierExtras = [dash]
-        html.indentUnit = "  "
         html.commentPrefix = nil
         out.append(html)
 
@@ -387,7 +383,6 @@ extension Languages {
                           extensions: ["md", "markdown", "mdown", "mkd", "mdx"],
                           filenames: ["README", "CHANGELOG", "LICENSE"])
         md.style = .markdown
-        md.indentUnit = "  "
         out.append(md)
 
         return out

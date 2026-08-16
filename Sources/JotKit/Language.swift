@@ -67,7 +67,10 @@ struct Language {
     /// `"key":` reads as a property in JSON.
     var stringBeforeColonIsProperty = false
 
-    var indentUnit: String = "    "
+    /// Indentation is spaces here whatever the preference says. YAML is the
+    /// case that matters: a tab in its indentation is a parse error, not a
+    /// style choice.
+    var forbidsTabIndent = false
     var commentPrefix: String? = nil
     /// A line ending in `:` opens an indented block. True where indentation
     /// *is* the block structure — Python, YAML — and false in brace languages,
