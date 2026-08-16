@@ -47,56 +47,72 @@ final class EditorLayoutManager: NSLayoutManager {
         return marks
     }
 
+    /// Enough to take the hard edge off the selection without it reading as a
+    /// column of separate pills.
+    private static let cornerRadius: CGFloat = 3
+
     /// Cocoa fills a selected line out to the trailing edge of the text
     /// container. In a document that does not wrap that container is ten
     /// million points wide, so every fully selected line reads as a solid band
     /// across the window rather than as selected text. Each fill is trimmed
-    /// here to the run of text its line actually holds, plus one character of
-    /// stub where the line break is itself inside the selection — without
-    /// which a blank line in the middle of a selection would show nothing at
-    /// all.
+    /// here to the run of text its line actually holds — plus, on a line whose
+    /// break is itself inside the selection, one character of stub standing in
+    /// for that break, without which a blank line in the middle of a selection
+    /// would show nothing at all.
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>,
                                           count rectCount: Int,
                                           forCharacterRange charRange: NSRange,
                                           color: NSColor) {
-        guard let textView = firstTextView else {
+        let incoming = (0..<rectCount).map { rectArray[$0] }
+        guard let fills = selectionFills(in: incoming, forCharacterRange: charRange) else {
             super.fillBackgroundRectArray(rectArray, count: rectCount,
                                           forCharacterRange: charRange, color: color)
             return
         }
 
+        color.set()
+        for fill in fills {
+            let radius = min(Self.cornerRadius, fill.width / 2, fill.height / 2)
+            NSBezierPath(roundedRect: fill, xRadius: radius, yRadius: radius).fill()
+        }
+    }
+
+    /// The trimmed rectangles a selection fill actually covers, in the text
+    /// view's coordinates. Kept apart from the drawing, like `invisibleMarks`,
+    /// because this is the half with a rule in it. Nil where there is nothing
+    /// to trim against and Cocoa's own fill should stand.
+    func selectionFills(in rects: [NSRect], forCharacterRange charRange: NSRange) -> [NSRect]? {
+        guard let textView = firstTextView, let storage = textStorage else { return nil }
+
         // The incoming rectangles are in the view's coordinates; line fragments
         // are in the container's.
         let origin = textView.textContainerOrigin
+        let padding = textView.textContainer?.lineFragmentPadding ?? 0
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        let text = storage.string as NSString
 
         // Per line: the full-height band it occupies, and the horizontal span
         // its text runs across.
         var lines: [(band: NSRect, text: NSRect)] = []
 
-        func add(band: NSRect, used: NSRect, characterIndex: Int) {
-            var text = used.offsetBy(dx: origin.x, dy: origin.y)
-            if isRightToLeft(characterAt: characterIndex) {
-                text.origin.x -= characterAdvance
-            }
-            text.size.width += characterAdvance
-            lines.append((band.offsetBy(dx: origin.x, dy: origin.y), text))
-        }
-
         enumerateLineFragments(forGlyphRange: glyphs) { [unowned self] fragment, used, _, range, _ in
             let characters = self.characterRange(forGlyphRange: range, actualGlyphRange: nil)
-            add(band: fragment, used: used, characterIndex: characters.location)
-        }
-        // The blank line a document ending in a newline leaves behind has no
-        // fragment of its own to enumerate.
-        if extraLineFragmentTextContainer != nil {
-            add(band: extraLineFragmentRect, used: extraLineFragmentUsedRect,
-                characterIndex: (textStorage?.length ?? 1) - 1)
+            // The used rect carries the container's padding on either side of
+            // the glyphs; the text itself runs between them.
+            var span = used.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: padding, dy: 0)
+            span.size.width = max(0, span.width)
+            if self.isBreakSelected(characters, in: text, selection: charRange) {
+                // The stub belongs on the side the line ends on.
+                if self.isRightToLeft(characterAt: characters.location) {
+                    span.origin.x -= self.characterAdvance
+                }
+                span.size.width += self.characterAdvance
+            }
+            lines.append((fragment.offsetBy(dx: origin.x, dy: origin.y), span))
         }
 
-        color.set()
-        for index in 0..<rectCount {
-            let rect = rectArray[index]
+        var fills: [NSRect] = []
+        for rect in rects {
             for line in lines {
                 // Vertical extent from the line, horizontal from its text —
                 // one fill rectangle can span several lines at once.
@@ -105,8 +121,23 @@ final class EditorLayoutManager: NSLayoutManager {
                 let piece = band.intersection(NSRect(x: line.text.minX, y: band.minY,
                                                      width: line.text.width, height: band.height))
                 guard !piece.isEmpty else { continue }
-                piece.fill()
+                fills.append(piece)
             }
+        }
+        return fills
+    }
+
+    /// Whether the break that closes this line is itself inside the selection.
+    /// A soft-wrapped line has no break to select, and the last line of a
+    /// selection ends where its text does — the stub is what separates
+    /// "selected up to here" from "selected through the end of the line".
+    private func isBreakSelected(_ line: NSRange, in text: NSString, selection: NSRange) -> Bool {
+        let last = NSMaxRange(line) - 1
+        guard line.length > 0, last < text.length,
+              last >= selection.location, last < NSMaxRange(selection) else { return false }
+        switch text.character(at: last) {
+        case 0x000A, 0x000D, 0x2028, 0x2029: return true
+        default: return false
         }
     }
 

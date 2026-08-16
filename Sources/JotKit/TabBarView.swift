@@ -4,11 +4,16 @@ struct TabItem {
     var title: String
     var isDirty: Bool
     var tooltip: String
+    /// Nil for a document that has never been saved, which is what decides
+    /// whether the path commands in the context menu have anything to act on.
+    var url: URL?
 }
 
 protocol TabBarViewDelegate: AnyObject {
     func tabBar(_ bar: TabBarView, didSelectTabAt index: Int)
     func tabBar(_ bar: TabBarView, didCloseTabAt index: Int)
+    func tabBar(_ bar: TabBarView, didRequestCopyPathAt index: Int)
+    func tabBar(_ bar: TabBarView, didRequestRevealAt index: Int)
     func tabBarDidRequestNewTab(_ bar: TabBarView)
 }
 
@@ -28,6 +33,7 @@ final class TabBarView: NSView {
     static let preferredHeight: CGFloat = 34
     private let edgeInset: CGFloat = 8
     private let plusWidth: CGFloat = 34
+    private let cornerRadius: CGFloat = 5
 
     private var frames: [NSRect] = []
     private var plusFrame: NSRect = .zero
@@ -66,12 +72,32 @@ final class TabBarView: NSView {
             x += width
         }
         plusFrame = NSRect(x: x, y: 0, width: plusWidth, height: height)
+        rebuildToolTips()
+    }
+
+    /// One rect per tab rather than one across the strip: the tooltip is only
+    /// re-asked for when the pointer crosses into a different rect, so a single
+    /// rect would leave the first tab's path showing over all of them.
+    private func rebuildToolTips() {
+        removeAllToolTips()
+        for frame in frames {
+            _ = addToolTip(frame, owner: self, userData: nil)
+        }
     }
 
     private func closeRect(in frame: NSRect) -> NSRect {
         let size: CGFloat = 16
         let y = frame.midY - size / 2
         return NSRect(x: frame.maxX - size - 6, y: y, width: size, height: size)
+    }
+
+    /// Rounded across the top and square where it meets the rule along the
+    /// bottom: the shape is a rounded rect grown past the bottom edge, so only
+    /// its top corners land inside the tab.
+    private func tabShape(_ frame: NSRect) -> NSBezierPath {
+        let extended = NSRect(x: frame.minX, y: frame.minY,
+                              width: frame.width, height: frame.height + cornerRadius)
+        return NSBezierPath(roundedRect: extended, xRadius: cornerRadius, yRadius: cornerRadius)
     }
 
     // MARK: - Drawing
@@ -93,20 +119,32 @@ final class TabBarView: NSView {
         theme.chromeBorder.setFill()
         let bottom = bounds.height - 1
         let active = frames.indices.contains(selectedIndex) ? frames[selectedIndex] : .zero
-        var contour = [
-            NSRect(x: 0, y: bottom, width: active.minX, height: 1),
-            NSRect(x: active.maxX, y: bottom, width: bounds.width - active.maxX, height: 1)
-        ]
-        if !active.isEmpty {
-            // Left and right run the full height so they meet the bottom
-            // segments square, closing both corners.
-            contour.append(NSRect(x: active.minX, y: 0, width: 1, height: active.height))
-            contour.append(NSRect(x: active.maxX - 1, y: 0, width: 1, height: active.height))
-            contour.append(NSRect(x: active.minX, y: 0, width: active.width, height: 1))
-        }
-        for segment in contour where segment.width > 0 {
+        for segment in [NSRect(x: 0, y: bottom, width: active.minX, height: 1),
+                        NSRect(x: active.maxX, y: bottom,
+                               width: bounds.width - active.maxX, height: 1)]
+        where segment.width > 0 {
             segment.fill()
         }
+        if !active.isEmpty {
+            // Up one side, around the corners and down the other. The bottom of
+            // the shape falls below the strip, so the tab stays open to the
+            // document and meets the two segments square.
+            clipped(to: active) {
+                let outline = tabShape(active.insetBy(dx: 0.5, dy: 0).offsetBy(dx: 0, dy: 0.5))
+                outline.lineWidth = 1
+                theme.chromeBorder.setStroke()
+                outline.stroke()
+            }
+        }
+    }
+
+    /// The tab shapes hang below the strip by a corner radius; a view is not
+    /// guaranteed to clip its own drawing, so they are held to their frame here.
+    private func clipped(to frame: NSRect, _ body: () -> Void) {
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: frame).addClip()
+        body()
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawTab(_ item: TabItem, at index: Int, in frame: NSRect) {
@@ -114,10 +152,10 @@ final class TabBarView: NSView {
 
         if isSelected {
             theme.tabActiveBackground.setFill()
-            frame.fill()
+            clipped(to: frame) { tabShape(frame).fill() }
         } else if hoverIndex == index {
             theme.background.withAlphaComponent(0.45).setFill()
-            frame.fill()
+            clipped(to: frame) { tabShape(frame).fill() }
         }
 
         // No divider on the last tab, nor on the one just before the active tab
@@ -218,6 +256,43 @@ final class TabBarView: NSView {
         window?.performDrag(with: event)
     }
 
+    /// Right-clicking acts on the tab under the pointer without selecting it —
+    /// copying a path is not a reason to leave the document you were in.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let index = frames.firstIndex(where: { $0.contains(point) }) else { return nil }
+        return contextMenu(forTabAt: index)
+    }
+
+    /// Kept apart from the hit test above so the menu can be built, and its
+    /// commands checked, without an event to hand.
+    func contextMenu(forTabAt index: Int) -> NSMenu? {
+        guard items.indices.contains(index) else { return nil }
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let hasFile = items[index].url != nil
+        for (title, action) in [("Copy Path", #selector(copyPath(_:))),
+                                ("Reveal in Finder", #selector(revealInFinder(_:)))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            // An unsaved document has no path to copy and nothing on disk to
+            // show, so both read as unavailable rather than going missing.
+            item.isEnabled = hasFile
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func copyPath(_ sender: NSMenuItem) {
+        delegate?.tabBar(self, didRequestCopyPathAt: sender.tag)
+    }
+
+    @objc private func revealInFinder(_ sender: NSMenuItem) {
+        delegate?.tabBar(self, didRequestRevealAt: sender.tag)
+    }
+
     override func otherMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         for (index, frame) in frames.enumerated() where frame.contains(point) {
@@ -259,5 +334,17 @@ final class TabBarView: NSView {
             hoverPlus = false
             needsDisplay = true
         }
+    }
+}
+
+extension TabBarView: NSViewToolTipOwner {
+
+    /// The full path, or for an untitled document whatever tells it apart —
+    /// the title in the strip is truncated well before either is readable.
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag,
+              point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        guard let index = frames.firstIndex(where: { $0.contains(point) }),
+              items.indices.contains(index) else { return "" }
+        return items[index].tooltip
     }
 }

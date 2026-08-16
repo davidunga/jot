@@ -279,7 +279,7 @@ final class WorkspaceViewController: NSViewController,
 
     private func refreshChrome() {
         tabBar.items = panes.map {
-            TabItem(title: $0.title, isDirty: $0.isDirty, tooltip: $0.toolTipText)
+            TabItem(title: $0.title, isDirty: $0.isDirty, tooltip: $0.toolTipText, url: $0.url)
         }
         tabBar.selectedIndex = selectedIndex
         statusBar.update(with: currentPane)
@@ -479,6 +479,17 @@ final class WorkspaceViewController: NSViewController,
 
     func tabBar(_ bar: TabBarView, didCloseTabAt index: Int) {
         closeTab(at: index)
+    }
+
+    func tabBar(_ bar: TabBarView, didRequestCopyPathAt index: Int) {
+        guard panes.indices.contains(index), let url = panes[index].url else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.path, forType: .string)
+    }
+
+    func tabBar(_ bar: TabBarView, didRequestRevealAt index: Int) {
+        guard panes.indices.contains(index), let url = panes[index].url else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func tabBarDidRequestNewTab(_ bar: TabBarView) {

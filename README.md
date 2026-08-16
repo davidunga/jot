@@ -39,7 +39,7 @@ time.
 ```sh
 make run        # build and launch
 make install    # copy to /Applications
-make test       # 85 tests
+make test       # 93 tests
 make bench      # performance numbers
 ```
 

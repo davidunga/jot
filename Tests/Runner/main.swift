@@ -8,9 +8,11 @@ if !benchmarkOnly {
     bidiTests()
     lexerTests()
     invisibleMarkTests()
+    selectionFillTests()
     highlighterTests()
     editorTextViewTests()
     menuTests()
+    tabBarTests()
     documentStateTests()
 
     print("\n\(Harness.testCount) tests, \(Harness.checkCount) checks, \(Harness.failures.count) failures")
