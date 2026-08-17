@@ -286,11 +286,25 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         textView.colonOpensBlock = language.colonOpensBlock
     }
 
+    /// How much taller than the font's own line height each line is set. The
+    /// slack is what gives the text room to breathe.
+    private static let lineHeightRatio: CGFloat = 1.28
+
     /// Rebuilds the font, tab stops and the two paragraph styles, then
     /// re-applies them across the document.
     private func rebuildTextAttributes() {
         let advance = max(("0" as NSString).size(withAttributes: [.font: font]).width, 1)
         layoutManager.characterAdvance = advance
+
+        // TextKit puts every point of `lineHeightMultiple`'s slack *above* the
+        // text, which leaves each line's glyphs sitting on the floor of their
+        // fragment — and so leaves the selection band, the caret and the
+        // gutter's numbers all riding high above the words they belong to.
+        // Splitting the same slack between the multiplier and `lineSpacing`
+        // puts half above the line and half below it, which centres the text
+        // in its fragment and spares everything drawn against that fragment
+        // from having to compensate.
+        let slack = layoutManager.defaultLineHeight(for: font) * (Self.lineHeightRatio - 1)
 
         func makeStyle(_ direction: NSWritingDirection) -> NSParagraphStyle {
             let style = NSMutableParagraphStyle()
@@ -298,7 +312,8 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
             // an RTL paragraph right-aligns without any extra bookkeeping.
             style.alignment = .natural
             style.baseWritingDirection = direction
-            style.lineHeightMultiple = 1.28
+            style.lineHeightMultiple = 1 + (Self.lineHeightRatio - 1) / 2
+            style.lineSpacing = slack / 2
             style.defaultTabInterval = advance * CGFloat(Settings.shared.tabWidth)
             style.tabStops = []
             return style

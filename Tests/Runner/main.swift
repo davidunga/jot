@@ -13,6 +13,7 @@ if !benchmarkOnly {
     editorTextViewTests()
     menuTests()
     tabBarTests()
+    windowResizeBorderTests()
     documentStateTests()
 
     print("\n\(Harness.testCount) tests, \(Harness.checkCount) checks, \(Harness.failures.count) failures")

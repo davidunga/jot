@@ -17,9 +17,18 @@ final class EditorLayoutManager: NSLayoutManager {
     var markerColor: NSColor = .systemRed
     var subtleMarkerColor: NSColor = .systemGray
     var showsInvisibleMarks = true
-    /// Width of one character in the editor's monospaced face, used as the
-    /// stub that stands in for a selected line break.
+    /// Width of one character in the editor's monospaced face.
     var characterAdvance: CGFloat = 0
+
+    /// The stub that stands in for a selected line break, as a share of one
+    /// character. A break is not a character and should not be highlighted as
+    /// though it were one; this is a sliver, wide enough that a selected blank
+    /// line still shows something and narrow enough that nobody mistakes it
+    /// for a trailing space.
+    static let breakStubShare: CGFloat = 0.3
+
+    /// Width of that stub for the current face.
+    var breakStubWidth: CGFloat { characterAdvance * Self.breakStubShare }
 
     /// Marking policy, kept separate from drawing so it can be tested and so it
     /// applies uniformly — a control hidden inside a string literal or a
@@ -56,9 +65,9 @@ final class EditorLayoutManager: NSLayoutManager {
     /// million points wide, so every fully selected line reads as a solid band
     /// across the window rather than as selected text. Each fill is trimmed
     /// here to the run of text its line actually holds — plus, on a line whose
-    /// break is itself inside the selection, one character of stub standing in
-    /// for that break, without which a blank line in the middle of a selection
-    /// would show nothing at all.
+    /// break is itself inside the selection, a sliver standing in for that
+    /// break, without which a blank line in the middle of a selection would
+    /// show nothing at all.
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>,
                                           count rectCount: Int,
                                           forCharacterRange charRange: NSRange,
@@ -104,9 +113,9 @@ final class EditorLayoutManager: NSLayoutManager {
             if self.isBreakSelected(characters, in: text, selection: charRange) {
                 // The stub belongs on the side the line ends on.
                 if self.isRightToLeft(characterAt: characters.location) {
-                    span.origin.x -= self.characterAdvance
+                    span.origin.x -= self.breakStubWidth
                 }
-                span.size.width += self.characterAdvance
+                span.size.width += self.breakStubWidth
             }
             lines.append((fragment.offsetBy(dx: origin.x, dy: origin.y), span))
         }

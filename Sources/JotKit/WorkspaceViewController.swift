@@ -62,6 +62,7 @@ final class WorkspaceViewController: NSViewController,
     private let tabBar = TabBarView()
     private let statusBar = StatusBarView()
     private let container = BackgroundView()
+    private let resizeBorder = WindowResizeBorder()
     private(set) var theme: Theme = .dark
 
     var currentPane: EditorPane? {
@@ -84,10 +85,14 @@ final class WorkspaceViewController: NSViewController,
         container.translatesAutoresizingMaskIntoConstraints = false
         tabBar.translatesAutoresizingMaskIntoConstraints = false
         statusBar.translatesAutoresizingMaskIntoConstraints = false
+        resizeBorder.translatesAutoresizingMaskIntoConstraints = false
 
         root.addSubview(tabBar)
         root.addSubview(container)
         root.addSubview(statusBar)
+        // Last, so it lies over the editor and the status bar and sees a click
+        // near a window edge before either of them does.
+        root.addSubview(resizeBorder)
 
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: root.topAnchor),
@@ -103,7 +108,14 @@ final class WorkspaceViewController: NSViewController,
             statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: StatusBarView.preferredHeight)
+            statusBar.heightAnchor.constraint(equalToConstant: StatusBarView.preferredHeight),
+
+            // Everything below the tab strip; see WindowResizeBorder for why
+            // the strip itself is left out.
+            resizeBorder.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
+            resizeBorder.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            resizeBorder.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            resizeBorder.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged),
