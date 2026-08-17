@@ -150,6 +150,133 @@ func lexerTests() {
             expectEqual(kindOf(tokens, #""x""#), .string)
         }
 
+        // MARK: Injected languages
+
+        test("a script element's body is scanned as JavaScript") {
+            let source = "<p>hi</p>\n<script>\nconst x = 1;  // note\n</script>\n<p>bye</p>"
+            let tokens = tokenizeAll(source, html)
+            expectEqual(kindOf(tokens, "const"), .keyword)
+            expectEqual(kindOf(tokens, "1"), .number)
+            expectEqual(kindOf(tokens, "// note"), .comment)
+            expectTrue(tokens.contains { $0.kind == .keyword && $0.text == "p" },
+                       "markup should resume after the element closes")
+        }
+
+        test("a style element's body is scanned as CSS") {
+            let body = ".a { color: red; --gap: 4px }  /* note */"
+            let injected = tokenizeAll("<style>\n\(body)\n</style>", html)
+            let native = tokenizeAll(body, Languages.named("css")!)
+            // The body should come out exactly as a .css file would have it.
+            expectEqual(injected.filter { $0.text != "style" && $0.kind != .punctuation }
+                            .map { "\($0.text):\($0.kind)" },
+                        native.filter { $0.kind != .punctuation }
+                            .map { "\($0.text):\($0.kind)" })
+            expectTrue(injected.contains { $0.kind == .keyword && $0.text == "style" })
+        }
+
+        test("element names are matched folding case") {
+            let tokens = tokenizeAll("<SCRIPT>let x = 1;</SCRIPT>", html)
+            expectEqual(kindOf(tokens, "let"), .keyword)
+        }
+
+        test("injection opens at the tag's end, not its name") {
+            // The `>` can be lines below the name; the body starts only there.
+            let tokens = tokenizeAll("<script\n  type=\"module\">\nlet x = 1;\n</script>", html)
+            expectEqual(kindOf(tokens, "type"), .attribute,
+                        "attributes still belong to the markup scanner")
+            expectEqual(kindOf(tokens, "let"), .keyword)
+        }
+
+        test("a self-closing script has no body to inject") {
+            let tokens = tokenizeAll("<script src=\"a.js\"/>\n<p>let</p>", html)
+            expectEqual(kindOf(tokens, "let"), nil,
+                        "text after a self-closing element is markup, not code")
+        }
+
+        test("injected scanner state carries across lines") {
+            let source = "<script>\n/* open\nstill comment\n*/ let x = 1;\n</script>"
+            let tokens = tokenizeAll(source, html)
+            expectTrue(tokens.contains { $0.kind == .comment && $0.text.contains("still comment") })
+            expectEqual(kindOf(tokens, "let"), .keyword,
+                        "code after the block comment should resume highlighting")
+        }
+
+        test("a template literal spanning lines survives inside a script") {
+            let tokens = tokenizeAll("<script>\nconst a = `one\ntwo`;\nlet b = 2;\n</script>", html)
+            expectEqual(kindOf(tokens, "let"), .keyword)
+            expectTrue(tokens.contains { $0.kind == .string && $0.text.contains("two") })
+        }
+
+        test("the body ends at the first closing tag, as browsers have it") {
+            let tokens = tokenizeAll("<script>const s = \"</script>\";</script>", html)
+            let scriptTags = tokens.filter { $0.kind == .keyword && $0.text == "script" }
+            expectEqual(scriptTags.count, 3, "open, the one inside the string, and the real close")
+        }
+
+        test("an unrelated closing tag does not end a raw-text body") {
+            let tokens = tokenizeAll("<script>\na = \"</style>\";\nlet b = 1;\n</script>", html)
+            expectEqual(kindOf(tokens, "let"), .keyword)
+        }
+
+        test("a longer element name does not close a raw-text body") {
+            // `</scripts>` and `</script-x>` are other elements, not this one.
+            let tokens = tokenizeAll("<script>\na = \"</scripts>\" + \"</script-x>\";\nlet b = 1;\n</script>", html)
+            expectEqual(kindOf(tokens, "let"), .keyword)
+            expectEqual(tokens.filter { $0.kind == .keyword && $0.text == "script" }.count, 2,
+                        "only the real open and close tags")
+        }
+
+        test("script inside a comment stays commented") {
+            let tokens = tokenizeAll("<!-- <script>let x</script> -->\n<p>a</p>", html)
+            expectEqual(kindOf(tokens, "let"), nil)
+            expectTrue(tokens.contains { $0.kind == .comment })
+        }
+
+        test("markdown fences scan their body in the language they name") {
+            let tokens = tokenizeAll("```swift\nlet x: Int = 1\n```\nafter", markdown)
+            expectEqual(kindOf(tokens, "let"), .keyword)
+            expectEqual(kindOf(tokens, "Int"), .type)
+            expectFalse(tokens.contains { $0.kind == .codeSpan && $0.text.contains("let x") },
+                        "an injected body is tokenized, not painted wholesale")
+        }
+
+        test("fence info is resolved through extensions and aliases") {
+            for (info, keyword) in [("js", "const"), ("py", "def"), ("c++", "class"),
+                                    ("golang", "func"), ("yml", "key")] {
+                let tokens = tokenizeAll("```\(info)\n\(keyword) a\n```", markdown)
+                expectTrue(tokens.contains { $0.text == keyword && $0.kind != .codeSpan },
+                           "`\(info)` should resolve to a language")
+            }
+        }
+
+        test("only the first word of the info string names the language") {
+            let tokens = tokenizeAll("```js title=\"a.js\"\nconst x = 1\n```", markdown)
+            expectEqual(kindOf(tokens, "const"), .keyword)
+        }
+
+        test("a fence naming nothing is still painted as code") {
+            for info in ["", "mermaid", "{r}", "עברית"] {
+                let tokens = tokenizeAll("```\(info)\nlet raw = 1\n```", markdown)
+                expectTrue(tokens.contains { $0.kind == .codeSpan && $0.text.contains("let raw") },
+                           "`\(info)` should fall back to a plain code span")
+            }
+        }
+
+        test("an injected fence closes like any other") {
+            let tokens = tokenizeAll("```swift\nlet x = 1\n```\nlet y = 2", markdown)
+            expectEqual(tokens.filter { $0.kind == .keyword && $0.text == "let" }.count, 1,
+                        "prose after the fence is not Swift")
+        }
+
+        test("injection is one level deep") {
+            // The HTML is scanned as markup; its script body is left alone
+            // rather than opening a second injection.
+            let tokens = tokenizeAll("```html\n<script>let x = 1</script>\n```", markdown)
+            expectTrue(tokens.contains { $0.kind == .keyword && $0.text == "script" },
+                       "the markup itself is still scanned")
+            expectEqual(kindOf(tokens, "let"), nil, "but it does not inject further")
+        }
+
         test("plain text is not run through the code scanner") {
             let source = "Meeting notes (2024): item one — see helper(x), 0x1F, \"quoted\".\n// not a comment"
             let tokens = tokenizeAll(source, Languages.plain)
@@ -210,7 +337,11 @@ func lexerTests() {
             let nasty = [
                 "", " ", "\"", "'", "`", "/*", "*/", "///", "#", "@", "\\",
                 "\"\"\"", "0x", "1e", "<", "<<<", "&", "[](", "**", "```", "~~~",
-                "--[[", "]]", "\u{200F}\u{202E}", "﷽", "🇮🇱🇸🇦", "a\u{0301}b", "\t\t"
+                "--[[", "]]", "\u{200F}\u{202E}", "﷽", "🇮🇱🇸🇦", "a\u{0301}b", "\t\t",
+                // Raw-text and fence edges: unterminated, empty, malformed.
+                "<script>", "</script>", "<script/>", "<script></script>", "<script",
+                "<style>", "<script><script>", "<SCRIPT>", "<script>\"", "<script>/*",
+                "```swift", "```html", "```js\n<script>", "~~~swift", "```swift\n```"
             ]
             for language in Languages.all {
                 for sample in nasty {

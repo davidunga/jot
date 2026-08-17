@@ -370,6 +370,7 @@ extension Languages {
         html.quotes = u16("\"'")
         html.identifierExtras = [dash]
         html.commentPrefix = nil
+        html.injections = [Injection("script", "javascript"), Injection("style", "css")]
         out.append(html)
 
         var xml = html

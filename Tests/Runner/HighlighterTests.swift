@@ -106,6 +106,62 @@ func highlighterTests() {
             expectTrue(asSwift != themeColor(.comment) || asSwift == nil)
         }
 
+        test("an injected region survives a jump deep into the file") {
+            // Same shape as the block-comment case, but the state that has to
+            // survive is "we are inside a <script>, scanning JavaScript".
+            var source = "<html>\n<script>\n"
+            for i in 0..<5_000 { source += "var x\(i) = \(i);\n" }
+            source += "</script>\n<p>after</p>\n"
+
+            let stack = makeStack(source, Languages.named("html")!)
+            let index = stack.highlighter.lineIndex
+            let probe = index.contentRange(4_000, totalLength: stack.storage.length)
+
+            stack.highlighter.highlight(charRange: probe)
+            expectEqual(color(stack.layoutManager, at: probe.location), themeColor(.keyword),
+                        "`var` deep inside the script body")
+
+            let afterLine = index.lineNumber(at: (source as NSString).range(of: "<p>after").location)
+            let after = index.contentRange(afterLine, totalLength: stack.storage.length)
+            stack.highlighter.highlight(charRange: after)
+            expectEqual(color(stack.layoutManager, at: after.location), themeColor(.punctuation),
+                        "markup resumes once the element closes")
+        }
+
+        test("an edit that opens an injection invalidates state below it") {
+            let source = "<p>a</p>\nlet b = 2;\n"
+            let stack = makeStack(source, Languages.named("html")!)
+            let full = NSRange(location: 0, length: stack.storage.length)
+            stack.highlighter.highlight(charRange: full)
+
+            let body = stack.highlighter.lineIndex.contentRange(1, totalLength: stack.storage.length)
+            expectTrue(color(stack.layoutManager, at: body.location) != themeColor(.keyword),
+                       "`let` is ordinary markup text to begin with")
+
+            // Turn line 1 into a script opener; line 2 becomes JavaScript.
+            let opener = "<script>"
+            stack.storage.replaceCharacters(in: NSRange(location: 0, length: 8), with: opener)
+            stack.highlighter.textDidChange(editedRange: NSRange(location: 0, length: opener.count),
+                                            delta: 0)
+            stack.highlighter.highlight(charRange: NSRange(location: 0, length: stack.storage.length))
+
+            let moved = stack.highlighter.lineIndex.contentRange(1, totalLength: stack.storage.length)
+            expectEqual(color(stack.layoutManager, at: moved.location), themeColor(.keyword),
+                        "`let` should now be scanned as JavaScript")
+        }
+
+        test("a fenced Markdown block resolves from a cold jump") {
+            var source = "# Title\n\n```swift\n"
+            for i in 0..<2_000 { source += "let x\(i) = \(i)\n" }
+            source += "```\ntail\n"
+
+            let stack = makeStack(source, Languages.named("markdown")!)
+            let probe = stack.highlighter.lineIndex.contentRange(1_500, totalLength: stack.storage.length)
+            stack.highlighter.highlight(charRange: probe)
+            expectEqual(color(stack.layoutManager, at: probe.location), themeColor(.keyword),
+                        "`let` inside a ```swift fence")
+        }
+
         test("highlighting an empty or tiny document is safe") {
             let empty = makeStack("", swift)
             empty.highlighter.highlight(charRange: NSRange(location: 0, length: 0))

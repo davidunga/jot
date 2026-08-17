@@ -18,6 +18,25 @@ struct MultiString {
     }
 }
 
+/// A markup element whose body is another language: `<script>` holds
+/// JavaScript, `<style>` holds CSS. The body is raw text as far as the markup
+/// scanner is concerned, so it is handed to the named language's scanner and
+/// ends at the element's closing tag.
+struct Injection {
+    /// Lowercase element name; compared folding ASCII case.
+    let tag: [UInt16]
+    /// `</script`, precomputed so the raw-text scan looks for it directly.
+    let close: [UInt16]
+    let languageID: String
+
+    init(_ tag: String, _ languageID: String) {
+        let lowered = tag.lowercased()
+        self.tag = u16(lowered)
+        self.close = u16("</" + lowered)
+        self.languageID = languageID
+    }
+}
+
 /// How a file is scanned. Most languages share the generic C-family-ish
 /// tokenizer; markup and Markdown are different enough to need their own.
 /// `plain` is the absence of a language, not a language whose rules happen to
@@ -46,6 +65,9 @@ struct Language {
     /// Single-line quote characters, honouring `\` escapes.
     var quotes: [UInt16] = []
     var multiStrings: [MultiString] = []
+
+    /// Elements whose bodies are scanned by another language. Markup only.
+    var injections: [Injection] = []
 
     var keywords: Set<String> = []
     var types: Set<String> = []
@@ -126,6 +148,51 @@ enum Languages {
 
     static func named(_ id: String) -> Language? {
         all.first { $0.id == id }
+    }
+
+    // MARK: - Injection slots
+
+    /// A language's position in `all`, biased by one so that 0 means "none".
+    /// `LineState` caches these across scans, so the mapping has to be stable —
+    /// it is, because `all` is built once and never mutated.
+    private static let slotByID: [String: UInt8] = {
+        var map: [String: UInt8] = [:]
+        for (index, language) in all.enumerated() where index < 254 {
+            map[language.id] = UInt8(index + 1)
+        }
+        return map
+    }()
+
+    static func slot(forID id: String) -> UInt8 {
+        slotByID[id] ?? 0
+    }
+
+    static func language(slot: UInt8) -> Language? {
+        let index = Int(slot) - 1
+        guard index >= 0, index < all.count else { return nil }
+        return all[index]
+    }
+
+    /// Names a Markdown fence's info string maps to but that are neither a
+    /// language id nor one of its file extensions.
+    private static let fenceAliases: [String: String] = [
+        "node": "javascript", "ecmascript": "javascript",
+        "python3": "python", "golang": "go",
+        "console": "shell", "shell-session": "shell", "shellscript": "shell", "sh-session": "shell",
+        "c++": "cpp", "objective-c": "objc", "obj-c": "objc",
+        "postgres": "sql", "postgresql": "sql", "psql": "sql", "sqlite": "sql", "mysql": "sql",
+        "docker": "shell", "dockerfile": "shell", "makefile": "shell",
+        "vue": "html", "svelte": "html", "jinja": "html", "html5": "html"
+    ]
+
+    /// Resolves a fence info word — `swift`, `js`, `c++` — to a slot, or 0 when
+    /// it names nothing we can scan.
+    static func slot(forFenceInfo info: String) -> UInt8 {
+        if let alias = fenceAliases[info], let slot = slotByID[alias] { return slot }
+        if let slot = slotByID[info] { return slot }
+        // Most short tags are just the extension: `py`, `rs`, `yml`, `kt`.
+        if let match = byExtension[info], let slot = slotByID[match.id] { return slot }
+        return 0
     }
 
     static func detect(url: URL?, contents: String?) -> Language {

@@ -19,6 +19,80 @@ private func syntheticSource(lines: Int) -> String {
     return out
 }
 
+/// An HTML page that is mostly `<script>` and `<style>` — the shape that
+/// exercises the injected scanners rather than the markup one.
+private func syntheticPage(lines: Int) -> String {
+    var out = "<!DOCTYPE html>\n<html>\n<head>\n<style>\n"
+    out.reserveCapacity(lines * 48)
+    let third = lines / 3
+    for i in 0..<third {
+        out += ".item-\(i) { color: #\(String(i % 1000, radix: 16)); margin: \(i % 20)px }\n"
+    }
+    out += "</style>\n</head>\n<body>\n"
+    for i in 0..<third {
+        out += "  <div class=\"item-\(i)\" data-index=\"\(i)\">row \(i) &amp; more</div>\n"
+    }
+    out += "<script>\n"
+    for i in 0..<third {
+        out += "  const item\(i) = { id: \(i), label: `row ${\(i)}` };  // note\n"
+    }
+    out += "</script>\n</body>\n</html>\n"
+    return out
+}
+
+/// Tokenizes a whole document line by line and returns the elapsed time.
+private func scanWholeDocument(_ text: NSString, _ language: Language,
+                               _ index: LineIndex) -> (ms: Double, tokens: Int) {
+    var buffer = [unichar](repeating: 0, count: text.length)
+    text.getCharacters(&buffer, range: NSRange(location: 0, length: text.length))
+    let lexer = Lexer(language: language)
+    lexer.collect = true
+    var total = 0
+    let ms = elapsedMilliseconds {
+        var state = LineState.initial
+        buffer.withUnsafeBufferPointer { raw in
+            guard let base = raw.baseAddress else { return }
+            for line in 0..<index.lineCount {
+                let content = index.contentRange(line, totalLength: text.length)
+                lexer.reset()
+                lexer.scanLine(base, from: content.location, to: NSMaxRange(content),
+                               base: 0, state: &state)
+                total += lexer.tokens.count
+            }
+        }
+    }
+    return (ms, total)
+}
+
+/// Throughput through an injected region, against the same body scanned
+/// natively — the interesting number is the ratio, not the absolute.
+private func benchmarkInjection() {
+    let page = syntheticPage(lines: 60_000)
+    let text = page as NSString
+    let megabytes = Double(page.utf8.count) / 1_048_576
+    let index = LineIndex()
+    index.rebuild(text)
+
+    print("\nBenchmark — synthetic HTML page (script + style injected)")
+    print(String(format: "  document: %.2f MB, %d lines", megabytes, index.lineCount))
+
+    let injected = scanWholeDocument(text, Languages.named("html")!, index)
+    print(String(format: "  tokenizer, whole document:           %7.2f ms  (%.0f MB/s, %d tokens)",
+                 injected.ms, megabytes / (injected.ms / 1000), injected.tokens))
+
+    // The same JavaScript body on its own, to price injection against a plain
+    // scan of the language being injected.
+    guard let scriptStart = page.range(of: "<script>\n")?.upperBound,
+          let scriptEnd = page.range(of: "\n</script>")?.lowerBound else { return }
+    let script = String(page[scriptStart..<scriptEnd]) as NSString
+    let scriptIndex = LineIndex()
+    scriptIndex.rebuild(script)
+    let native = scanWholeDocument(script, Languages.named("javascript")!, scriptIndex)
+    let scriptMB = Double(script.length) / 1_048_576
+    print(String(format: "  the same script, scanned natively:   %7.2f ms  (%.0f MB/s)",
+                 native.ms, scriptMB / (native.ms / 1000)))
+}
+
 func runBenchmark() {
     let language = Languages.named("swift")!
     let lineTarget = 60_000
@@ -112,4 +186,6 @@ func runBenchmark() {
         coldHighlighter.highlight(charRange: tailRange)
     }
     print(String(format: "  cold jump to end of file:            %7.2f ms", coldMS))
+
+    benchmarkInjection()
 }

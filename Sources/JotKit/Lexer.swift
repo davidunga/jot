@@ -8,6 +8,12 @@ struct Token {
 
 /// Scanner state carried across a line boundary. Small and `Equatable` so the
 /// highlighter can stop re-scanning as soon as state stops changing.
+///
+/// The first three fields belong to the host language. The rest describe an
+/// *injected* region — a `<script>` body, a fenced Markdown block — whose text
+/// is scanned by a second language. One level of nesting is enough for every
+/// case that occurs in practice, so the injected scanner's own state lives in
+/// fixed `inner*` fields rather than a stack.
 struct LineState: Equatable {
     enum Mode: UInt8 {
         case normal
@@ -15,6 +21,8 @@ struct LineState: Equatable {
         case multiString
         case markupTag
         case fencedCode
+        /// A markup element whose body is not markup: `<script>`, `<style>`.
+        case rawText
     }
 
     var mode: Mode = .normal
@@ -22,7 +30,29 @@ struct LineState: Equatable {
     /// Index into `Language.multiStrings`, or an encoded Markdown fence.
     var index: UInt16 = 0
 
+    /// Language being injected, as `1 + index` into `Languages.all`; 0 for none.
+    var slot: UInt8 = 0
+    /// Element driving a raw-text region, as `1 + index` into the host's
+    /// `injections`; 0 outside markup. Kept so the scan for the closing tag
+    /// looks for *that* element and is not ended early by an unrelated one.
+    var rawTag: UInt8 = 0
+
+    /// The injected scanner's own `mode` / `index` / `depth`.
+    var innerMode: Mode = .normal
+    var innerIndex: UInt8 = 0
+    var innerDepth: UInt8 = 0
+
     static let initial = LineState()
+
+    /// Drops any injected region, leaving the host state alone.
+    @inline(__always)
+    mutating func clearInjection() {
+        slot = 0
+        rawTag = 0
+        innerMode = .normal
+        innerIndex = 0
+        innerDepth = 0
+    }
 }
 
 // ASCII code units used throughout the scanner.
@@ -62,12 +92,38 @@ private let cTilde: UInt16 = 0x7E
 /// small `String` so common identifiers cost no heap traffic.
 final class Lexer {
 
-    var language: Language
+    /// The document's own language.
+    var language: Language {
+        get { host }
+        set {
+            host = newValue
+            active = newValue
+            cachedSlot = 0
+        }
+    }
+
     var collect = true
     private(set) var tokens: [Token] = []
 
+    private var host: Language
+    /// The language whose rules the scanners currently apply. Equal to `host`
+    /// outside an injected region. Stored rather than computed so the hot loop
+    /// keeps reading a plain property.
+    private var active: Language
+
+    /// True while an injected scanner is running. Injections are one level
+    /// deep: a `<script>` inside a fenced Markdown block is scanned as
+    /// JavaScript, but nothing inside *it* injects further.
+    private var injecting = false
+
+    /// One-entry memo for `Languages.all[slot - 1]`, so a raw-text region does
+    /// not copy a `Language` out of the table on every line.
+    private var cachedSlot: UInt8 = 0
+    private var cachedLanguage = Languages.plain
+
     init(language: Language) {
-        self.language = language
+        self.host = language
+        self.active = language
         tokens.reserveCapacity(256)
     }
 
@@ -80,7 +136,7 @@ final class Lexer {
     /// Scans `[from, to)` of `buffer` as one line. `base` is the absolute
     /// UTF-16 offset of `buffer[0]`.
     func scanLine(_ buffer: UnsafePointer<UInt16>, from: Int, to: Int, base: Int, state: inout LineState) {
-        switch language.style {
+        switch active.style {
         case .plain:
             scanPlain(buffer, from, to, base)
         case .code:
@@ -90,6 +146,49 @@ final class Lexer {
         case .markdown:
             scanMarkdown(buffer, from, to, base, &state)
         }
+    }
+
+    // MARK: - Injection
+
+    /// Scans `[from, to)` with the language named by `state.slot`, threading the
+    /// injected scanner's state through the `inner*` fields. A no-op if the slot
+    /// names nothing, which leaves the region uncoloured rather than mis-coloured.
+    private func scanInjected(_ b: UnsafePointer<UInt16>, _ from: Int, _ to: Int,
+                              _ base: Int, _ state: inout LineState) {
+        guard from < to, state.slot != 0 else { return }
+
+        if state.slot != cachedSlot {
+            guard let resolved = Languages.language(slot: state.slot) else {
+                state.clearInjection()
+                return
+            }
+            cachedLanguage = resolved
+            cachedSlot = state.slot
+        }
+
+        var inner = LineState(mode: state.innerMode,
+                              depth: UInt16(state.innerDepth),
+                              index: UInt16(state.innerIndex))
+
+        let outer = active
+        active = cachedLanguage
+        injecting = true
+        switch active.style {
+        case .plain:
+            scanPlain(b, from, to, base)
+        case .code:
+            scanCode(b, from, to, base, &inner)
+        case .markup:
+            scanMarkup(b, from, to, base, &inner)
+        case .markdown:
+            scanMarkdown(b, from, to, base, &inner)
+        }
+        injecting = false
+        active = outer
+
+        state.innerMode = inner.mode
+        state.innerDepth = UInt8(clamping: inner.depth)
+        state.innerIndex = UInt8(clamping: inner.index)
     }
 
     // MARK: - Helpers
@@ -109,6 +208,33 @@ final class Lexer {
         return true
     }
 
+    /// As `matches`, but folding ASCII case. Element names are case-insensitive
+    /// in HTML — `<SCRIPT>` opens the same raw-text region as `<script>` — so
+    /// the injection patterns are stored lowercase and compared this way.
+    @inline(__always)
+    private func matchesFoldingCase(_ b: UnsafePointer<UInt16>, _ i: Int, _ end: Int,
+                                    _ pattern: [UInt16]) -> Bool {
+        let n = pattern.count
+        if n == 0 || i + n > end { return false }
+        for k in 0..<n {
+            var c = b[i + k]
+            if c >= cUpperA && c <= cUpperZ { c |= 0x20 }
+            if c != pattern[k] { return false }
+        }
+        return true
+    }
+
+    /// The host injection whose element name is exactly `[lo, hi)`, if any.
+    private func injectionIndex(_ b: UnsafePointer<UInt16>, _ lo: Int, _ hi: Int) -> Int? {
+        let n = hi - lo
+        guard n > 0 else { return nil }
+        for (k, injection) in host.injections.enumerated()
+        where injection.tag.count == n && matchesFoldingCase(b, lo, hi, injection.tag) {
+            return k
+        }
+        return nil
+    }
+
     /// Non-ASCII is treated as word material so that Hebrew, Arabic, CJK and
     /// the rest survive scanning intact — but *not* the bidi controls. Letting
     /// an invisible RLO be absorbed into an identifier would both hide it from
@@ -123,7 +249,7 @@ final class Lexer {
     private func isIdentifierStart(_ c: UInt16) -> Bool {
         if c < 0x80 {
             return (c >= cUpperA && c <= cUpperZ) || (c >= cLowerA && c <= cLowerZ)
-                || c == cUnderscore || language.identifierExtras.contains(c)
+                || c == cUnderscore || active.identifierExtras.contains(c)
         }
         return isWordScalar(c)
     }
@@ -133,7 +259,7 @@ final class Lexer {
         if c < 0x80 {
             return (c >= cUpperA && c <= cUpperZ) || (c >= cLowerA && c <= cLowerZ)
                 || (c >= cZero && c <= cNine) || c == cUnderscore
-                || language.identifierExtras.contains(c)
+                || active.identifierExtras.contains(c)
         }
         return isWordScalar(c)
     }
@@ -177,9 +303,9 @@ final class Lexer {
             }
             // 15 bytes or fewer stay inline in the String — no allocation.
             let word = String(decoding: scratch, as: UTF8.self)
-            if language.keywords.contains(word) { return .keyword }
-            if language.types.contains(word) { return .type }
-            if language.constants.contains(word) { return .constant }
+            if active.keywords.contains(word) { return .keyword }
+            if active.types.contains(word) { return .type }
+            if active.constants.contains(word) { return .constant }
             return .plain
         }
     }
@@ -210,13 +336,13 @@ final class Lexer {
             switch state.mode {
 
             case .blockComment:
-                guard let close = language.blockClose else {
+                guard let close = active.blockClose else {
                     state.mode = .normal
                     continue
                 }
                 let start = i
                 while i < lineEnd {
-                    if language.blockNested, let open = language.blockOpen, matches(b, i, lineEnd, open) {
+                    if active.blockNested, let open = active.blockOpen, matches(b, i, lineEnd, open) {
                         state.depth += 1
                         i += open.count
                         continue
@@ -235,7 +361,7 @@ final class Lexer {
                 emit(base + start, i - start, .comment)
 
             case .multiString:
-                let spec = language.multiStrings[min(Int(state.index), language.multiStrings.count - 1)]
+                let spec = active.multiStrings[min(Int(state.index), active.multiStrings.count - 1)]
                 let start = i
                 while i < lineEnd {
                     if spec.escapes, b[i] == cBackslash, i + 1 < lineEnd {
@@ -267,7 +393,7 @@ final class Lexer {
 
                 // Block comment opener before line comment: Lua's `--[[`
                 // must win over its `--`.
-                if let open = language.blockOpen, matches(b, i, lineEnd, open) {
+                if let open = active.blockOpen, matches(b, i, lineEnd, open) {
                     emit(base + i, open.count, .comment)
                     i += open.count
                     state.mode = .blockComment
@@ -276,8 +402,8 @@ final class Lexer {
                 }
 
                 var consumed = false
-                for prefix in language.lineComments where matches(b, i, lineEnd, prefix) {
-                    let isDoc = language.docLineComment.map { matches(b, i, lineEnd, $0) } ?? false
+                for prefix in active.lineComments where matches(b, i, lineEnd, prefix) {
+                    let isDoc = active.docLineComment.map { matches(b, i, lineEnd, $0) } ?? false
                     emit(base + i, lineEnd - i, isDoc ? .docComment : .comment)
                     i = lineEnd
                     consumed = true
@@ -285,7 +411,7 @@ final class Lexer {
                 }
                 if consumed { continue }
 
-                for (index, spec) in language.multiStrings.enumerated()
+                for (index, spec) in active.multiStrings.enumerated()
                 where matches(b, i, lineEnd, spec.open) {
                     emit(base + i, spec.open.count, spec.kind)
                     i += spec.open.count
@@ -296,7 +422,7 @@ final class Lexer {
                 }
                 if consumed { continue }
 
-                if language.quotes.contains(c) {
+                if active.quotes.contains(c) {
                     let start = i
                     i += 1
                     while i < lineEnd {
@@ -306,7 +432,7 @@ final class Lexer {
                         if d == c { break }
                     }
                     var kind = TokenKind.string
-                    if language.stringBeforeColonIsProperty {
+                    if active.stringBeforeColonIsProperty {
                         var j = i
                         while j < lineEnd, b[j] == cSpace || b[j] == cTab { j += 1 }
                         if j < lineEnd, b[j] == cColon { kind = .property }
@@ -320,7 +446,7 @@ final class Lexer {
                     continue
                 }
 
-                if let sigil = language.preprocessorSigil, c == sigil,
+                if let sigil = active.preprocessorSigil, c == sigil,
                    i + 1 < lineEnd, isIdentifierStart(b[i + 1]) {
                     let start = i
                     i += 1
@@ -329,7 +455,7 @@ final class Lexer {
                     continue
                 }
 
-                if language.attributeSigils.contains(c), i + 1 < lineEnd {
+                if active.attributeSigils.contains(c), i + 1 < lineEnd {
                     let next = b[i + 1]
                     if isIdentifierStart(next) {
                         let start = i
@@ -352,7 +478,7 @@ final class Lexer {
                     while i < lineEnd, isIdentifierContinue(b[i]) { i += 1 }
                     var kind = classify(b, start, i)
                     if kind == .plain {
-                        if language.capitalizedAreTypes, b[start] >= cUpperA, b[start] <= cUpperZ {
+                        if active.capitalizedAreTypes, b[start] >= cUpperA, b[start] <= cUpperZ {
                             kind = .type
                         } else {
                             var j = i
@@ -360,7 +486,7 @@ final class Lexer {
                             if j < lineEnd {
                                 if b[j] == cLParen {
                                     kind = .function
-                                } else if b[j] == cColon, language.identBeforeColonIsProperty {
+                                } else if b[j] == cColon, active.identBeforeColonIsProperty {
                                     kind = .property
                                 }
                             }
@@ -426,7 +552,7 @@ final class Lexer {
             switch state.mode {
 
             case .blockComment:
-                let close = language.blockClose ?? u16("-->")
+                let close = active.blockClose ?? u16("-->")
                 let start = i
                 while i < lineEnd {
                     if matches(b, i, lineEnd, close) {
@@ -438,22 +564,63 @@ final class Lexer {
                 }
                 emit(base + start, i - start, .comment)
 
+            case .rawText:
+                let tag = Int(state.rawTag) - 1
+                guard tag >= 0, tag < host.injections.count else {
+                    state.mode = .normal
+                    state.clearInjection()
+                    continue
+                }
+                let close = host.injections[tag].close
+                // The body ends at the first `</name`, which is exactly the
+                // rule browsers use: a `</script` inside a JavaScript string
+                // really does close the element.
+                var stop = i
+                while stop < lineEnd {
+                    if b[stop] == cLT, matchesFoldingCase(b, stop, lineEnd, close) {
+                        // `</scriptfoo>` is not a closing `</script>`. The name
+                        // has to end here — or at the line break, since the
+                        // tag's `>` may be on the next line.
+                        let after = stop + close.count
+                        if after >= lineEnd || !isIdentifierContinue(b[after]) { break }
+                    }
+                    stop += 1
+                }
+                scanInjected(b, i, stop, base, &state)
+                i = stop
+                if i < lineEnd {
+                    emit(base + i, 2, .punctuation)
+                    emit(base + i + 2, close.count - 2, .keyword)
+                    i += close.count
+                    state.mode = .markupTag
+                    state.clearInjection()
+                }
+
             case .markupTag:
                 let c = b[i]
                 if isSpace(c) { i += 1; continue }
                 if c == cGT {
                     emit(base + i, 1, .punctuation)
                     i += 1
-                    state.mode = .normal
+                    // A pending raw-text element takes effect here, at the end
+                    // of its opening tag — which may be lines below its name.
+                    if state.rawTag != 0, state.slot != 0 {
+                        state.mode = .rawText
+                    } else {
+                        state.mode = .normal
+                        state.clearInjection()
+                    }
                     continue
                 }
                 if (c == cSlash || c == cQuestion), i + 1 < lineEnd, b[i + 1] == cGT {
                     emit(base + i, 2, .punctuation)
                     i += 2
                     state.mode = .normal
+                    // `<script/>` is self-closing: there is no body to inject.
+                    state.clearInjection()
                     continue
                 }
-                if language.quotes.contains(c) {
+                if active.quotes.contains(c) {
                     let start = i
                     i += 1
                     while i < lineEnd {
@@ -485,7 +652,7 @@ final class Lexer {
 
             default:
                 let c = b[i]
-                if let open = language.blockOpen, matches(b, i, lineEnd, open) {
+                if let open = active.blockOpen, matches(b, i, lineEnd, open) {
                     emit(base + i, open.count, .comment)
                     i += open.count
                     state.mode = .blockComment
@@ -493,7 +660,8 @@ final class Lexer {
                 }
                 if c == cLT {
                     var j = i + 1
-                    if j < lineEnd, b[j] == cSlash { j += 1 }
+                    let closing = j < lineEnd && b[j] == cSlash
+                    if closing { j += 1 }
                     if j < lineEnd, isIdentifierStart(b[j]) || b[j] == cBang || b[j] == cQuestion {
                         emit(base + i, j - i, .punctuation)
                         i = j
@@ -502,6 +670,17 @@ final class Lexer {
                         while i < lineEnd, isIdentifierContinue(b[i]) || b[i] == cColon || b[i] == cDash { i += 1 }
                         emit(base + nameStart, i - nameStart, .keyword)
                         state.mode = .markupTag
+                        // Record a pending injection now; it opens once the
+                        // tag's `>` arrives. Nested injection is not supported,
+                        // so a markup host that is itself injected stays inert.
+                        state.clearInjection()
+                        if !closing, !injecting, let index = injectionIndex(b, nameStart, i) {
+                            let slot = Languages.slot(forID: host.injections[index].languageID)
+                            if slot != 0 {
+                                state.rawTag = UInt8(index + 1)
+                                state.slot = slot
+                            }
+                        }
                         continue
                     }
                     emit(base + i, 1, .punctuation)
@@ -545,6 +724,9 @@ final class Lexer {
                 emit(base + lineStart, lineEnd - lineStart, .punctuation)
                 state.mode = .normal
                 state.index = 0
+                state.clearInjection()
+            } else if state.slot != 0 {
+                scanInjected(b, lineStart, lineEnd, base, &state)
             } else {
                 emit(base + lineStart, lineEnd - lineStart, .codeSpan)
             }
@@ -565,6 +747,9 @@ final class Lexer {
                 emit(base + lineStart, lineEnd - lineStart, .punctuation)
                 state.mode = .fencedCode
                 state.index = UInt16(run << 1) | (fenceChar == cTilde ? 1 : 0)
+                state.clearInjection()
+                // ```swift — the info string names the language for the body.
+                if !injecting { state.slot = fenceSlot(b, i + run, lineEnd) }
                 return
             }
         }
@@ -701,6 +886,31 @@ final class Lexer {
 
             i += 1
         }
+    }
+
+    /// Reads a fence's info string and resolves it to a language slot.
+    /// Only the first word counts, so ```` ```js title="a.js" ```` and
+    /// ```` ```{r} ```` both behave.
+    private func fenceSlot(_ b: UnsafePointer<UInt16>, _ from: Int, _ to: Int) -> UInt8 {
+        var i = from
+        while i < to, isSpace(b[i]) || b[i] == 0x7B { i += 1 }  // spaces, `{`
+
+        var word: [UInt8] = []
+        word.reserveCapacity(16)
+        while i < to, word.count < 24 {
+            let c = b[i]
+            // Non-ASCII, or anything that ends the word.
+            if c > 127 { return 0 }
+            switch c {
+            case cSpace, cTab, cCR, cLF, 0x2C, 0x7D, cColon, 0x22, 0x27:
+                i = to
+            default:
+                word.append(UInt8(truncatingIfNeeded: (c >= cUpperA && c <= cUpperZ) ? c | 0x20 : c))
+                i += 1
+            }
+        }
+        guard !word.isEmpty else { return 0 }
+        return Languages.slot(forFenceInfo: String(decoding: word, as: UTF8.self))
     }
 
     /// Finds the end offset just past a run of `marker` of the requested width.
