@@ -234,7 +234,11 @@ final class WorkspaceViewController: NSViewController,
         // A file document with autosave on is written here rather than
         // prompting about changes that were a second away from being saved.
         pane.flushAutosave()
-        guard pane.isDirty else {
+        // An untitled document goes to the Trash, where it can be recovered, so
+        // there is nothing to ask. The prompt is left for text that closing
+        // would really lose: a file edited with autosave off or failing, or a
+        // document the Trash would not take.
+        guard pane.isDirty, !pane.trashDraft() else {
             forceClose(pane: pane)
             return
         }
@@ -265,7 +269,8 @@ final class WorkspaceViewController: NSViewController,
     private func forceClose(pane: EditorPane) {
         guard let index = panes.firstIndex(of: pane) else { return }
         // Closing a tab is a deliberate discard, unlike closing the window or
-        // quitting — so the draft mirror goes with it.
+        // quitting — so the draft mirror goes with it. Text worth keeping has
+        // been saved or moved to the Trash by now, unless the user declined.
         pane.discardDraft()
         pane.removeFromSuperview()
         panes.remove(at: index)
@@ -291,7 +296,8 @@ final class WorkspaceViewController: NSViewController,
 
     private func refreshChrome() {
         tabBar.items = panes.map {
-            TabItem(title: $0.title, isDirty: $0.isDirty, tooltip: $0.toolTipText, url: $0.url)
+            TabItem(title: $0.title, isDirty: $0.isDirty, tooltip: $0.toolTipText, url: $0.url,
+                    closesToTrash: $0.closesToTrash)
         }
         tabBar.selectedIndex = selectedIndex
         statusBar.update(with: currentPane)

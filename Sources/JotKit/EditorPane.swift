@@ -653,6 +653,29 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         draftNeedsWrite = false
     }
 
+    /// Whether closing this document puts it in the Trash: it has never been
+    /// saved, and holds more than blank space, which is not worth a file there.
+    var closesToTrash: Bool {
+        guard url == nil else { return false }
+        let ink = CharacterSet.whitespacesAndNewlines.inverted
+        return (storage.string as NSString).rangeOfCharacter(from: ink).location != NSNotFound
+    }
+
+    /// Moves an untitled document to the Trash. Returns false if its text could
+    /// not be put there, in which case nothing has been thrown away.
+    func trashDraft() -> Bool {
+        guard url == nil else { return false }
+        if closesToTrash {
+            do {
+                try draftStore.trash(text: storage.string, id: draftID)
+            } catch {
+                return false
+            }
+        }
+        discardDraft()
+        return true
+    }
+
     // MARK: - Navigation
 
     func goToLine(_ line: Int) {

@@ -7,6 +7,9 @@ struct TabItem {
     /// Nil for a document that has never been saved, which is what decides
     /// whether the path commands in the context menu have anything to act on.
     var url: URL?
+    /// Closing the tab moves its text to the Trash, so its close button shows
+    /// a trash can in place of the cross.
+    var closesToTrash = false
 }
 
 protocol TabBarViewDelegate: AnyObject {
@@ -81,7 +84,11 @@ final class TabBarView: NSView {
     private func rebuildToolTips() {
         removeAllToolTips()
         for frame in frames {
-            _ = addToolTip(frame, owner: self, userData: nil)
+            // The close button gets a rect of its own, for the same reason.
+            let (body, close) = frame.divided(atDistance: closeRect(in: frame).minX - frame.minX,
+                                              from: .minXEdge)
+            _ = addToolTip(body, owner: self, userData: nil)
+            _ = addToolTip(close, owner: self, userData: nil)
         }
     }
 
@@ -192,6 +199,7 @@ final class TabBarView: NSView {
         let showsClose = hoverIndex == index
         if showsClose {
             drawCloseGlyph(in: indicator,
+                           trash: item.closesToTrash,
                            color: hoverIsClose ? theme.tabActiveForeground : theme.tabInactiveForeground,
                            highlighted: hoverIsClose)
         } else if item.isDirty {
@@ -201,10 +209,14 @@ final class TabBarView: NSView {
         }
     }
 
-    private func drawCloseGlyph(in rect: NSRect, color: NSColor, highlighted: Bool) {
+    private func drawCloseGlyph(in rect: NSRect, trash: Bool, color: NSColor, highlighted: Bool) {
         if highlighted {
             theme.foreground.withAlphaComponent(0.12).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+        }
+        if trash {
+            drawTrashGlyph(in: rect, color: color)
+            return
         }
         let inset = rect.insetBy(dx: 5, dy: 5)
         let path = NSBezierPath()
@@ -214,6 +226,34 @@ final class TabBarView: NSView {
         path.line(to: NSPoint(x: inset.minX, y: inset.maxY))
         path.lineWidth = 1.4
         path.lineCapStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+
+    /// Stroked like the cross and the plus, so the three read as one set.
+    private func drawTrashGlyph(in rect: NSRect, color: NSColor) {
+        let x = rect.midX, y = rect.midY
+        let path = NSBezierPath()
+        // Lid, and the handle over it.
+        path.move(to: NSPoint(x: x - 5, y: y - 3))
+        path.line(to: NSPoint(x: x + 5, y: y - 3))
+        path.move(to: NSPoint(x: x - 1.75, y: y - 3))
+        path.line(to: NSPoint(x: x - 1.75, y: y - 5))
+        path.line(to: NSPoint(x: x + 1.75, y: y - 5))
+        path.line(to: NSPoint(x: x + 1.75, y: y - 3))
+        // The can, tapering towards its base.
+        path.move(to: NSPoint(x: x - 3.75, y: y - 3))
+        path.line(to: NSPoint(x: x - 3, y: y + 5))
+        path.line(to: NSPoint(x: x + 3, y: y + 5))
+        path.line(to: NSPoint(x: x + 3.75, y: y - 3))
+        // Ribs.
+        for rib in [x - 1.1, x + 1.1] {
+            path.move(to: NSPoint(x: rib, y: y - 0.75))
+            path.line(to: NSPoint(x: rib, y: y + 2.75))
+        }
+        path.lineWidth = 1.1
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
         color.setStroke()
         path.stroke()
     }
@@ -345,6 +385,9 @@ extension TabBarView: NSViewToolTipOwner {
               point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
         guard let index = frames.firstIndex(where: { $0.contains(point) }),
               items.indices.contains(index) else { return "" }
+        if items[index].closesToTrash, point.x >= closeRect(in: frames[index]).minX {
+            return "Move to Trash"
+        }
         return items[index].tooltip
     }
 }

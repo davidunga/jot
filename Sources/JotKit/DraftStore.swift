@@ -25,6 +25,11 @@ final class DraftStore {
     let directory: URL
     private let fileManager = FileManager.default
 
+    /// Injectable so tests do not fill the user's real Trash.
+    var moveToTrash: (URL) throws -> Void = {
+        try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }
+
     init(directory: URL) {
         self.directory = directory
     }
@@ -63,6 +68,38 @@ final class DraftStore {
     func remove(id: UUID) {
         try? fileManager.removeItem(at: textURL(for: id))
         try? fileManager.removeItem(at: metadataURL(for: id))
+    }
+
+    /// Puts a discarded document in the Trash as a plain `.txt` named after its
+    /// opening line — a UUID would be no help to someone looking for it there.
+    /// Throws, with any stored draft left alone, if it could not be moved.
+    func trash(text: String, id: UUID?) throws {
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = DraftStore.fileName(for: text)
+        var url = directory.appendingPathComponent("\(name).txt")
+        var suffix = 2
+        while fileManager.fileExists(atPath: url.path) {
+            url = directory.appendingPathComponent("\(name) \(suffix).txt")
+            suffix += 1
+        }
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            try moveToTrash(url)
+        } catch {
+            try? fileManager.removeItem(at: url)
+            throw error
+        }
+        if let id { remove(id: id) }
+    }
+
+    /// The first line with anything on it, made safe to use as a file name.
+    static func fileName(for text: String) -> String {
+        // Bounded: a pasted buffer can be a single enormous line.
+        let head = text.drop(while: \.isWhitespace).prefix(40).prefix(while: { !$0.isNewline })
+        let unsafe = CharacterSet(charactersIn: "/:").union(.controlCharacters)
+        let name = head.components(separatedBy: unsafe).joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".-")))
+        return name.isEmpty ? "Untitled" : name
     }
 
     /// Every stored draft, oldest first. Metadata is best-effort: a draft whose

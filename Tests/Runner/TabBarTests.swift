@@ -5,7 +5,8 @@ private func makeTabBar() -> TabBarView {
     bar.items = [
         TabItem(title: "notes.md", isDirty: false, tooltip: "/tmp/notes.md",
                 url: URL(fileURLWithPath: "/tmp/notes.md")),
-        TabItem(title: "Untitled", isDirty: true, tooltip: "a first line", url: nil)
+        TabItem(title: "Untitled", isDirty: true, tooltip: "a first line", url: nil,
+                closesToTrash: true)
     ]
     return bar
 }
@@ -44,6 +45,9 @@ func tabBarTests() {
             // An untitled draft has no path, so the strip falls back to
             // whatever tells one draft from another.
             expectEqual(tooltip(at: 300), "a first line")
+            // Close buttons sit at the right-hand end of each tab.
+            expectEqual(tooltip(at: 194), "/tmp/notes.md", "closing a file is only closing it")
+            expectEqual(tooltip(at: 394), "Move to Trash")
             expectEqual(tooltip(at: 590), "", "past the last tab")
         }
     }

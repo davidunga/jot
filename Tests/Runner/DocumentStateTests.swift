@@ -195,5 +195,67 @@ func documentStateTests() {
             let left = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
             expectTrue(left.isEmpty, "left behind: \(left)")
         }
+
+        test("discarding an untitled document moves its text to the Trash") {
+            let directory = scratchDirectory("trash")
+            let pane = makePane(drafts: directory)
+            var trashed: [String: String] = [:]
+            pane.draftStore.moveToTrash = { url in
+                trashed[url.lastPathComponent] = try String(contentsOf: url, encoding: .utf8)
+                try FileManager.default.removeItem(at: url)
+            }
+            type(pane, "Shopping: milk/eggs\nbread")
+            pane.flushAutosave()
+            type(pane, " and jam")
+
+            expectTrue(pane.trashDraft())
+            expectEqual(trashed, ["Shopping- milk-eggs.txt": "Shopping: milk/eggs\nbread and jam"])
+            let left = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            expectTrue(left.isEmpty, "left behind: \(left)")
+        }
+
+        test("a document the Trash refuses keeps its draft") {
+            let directory = scratchDirectory("trash-fails")
+            let pane = makePane(drafts: directory)
+            pane.draftStore.moveToTrash = { _ in throw CocoaError(.fileWriteNoPermission) }
+            type(pane, "precious")
+            pane.flushAutosave()
+
+            expectFalse(pane.trashDraft())
+            expectEqual(DraftStore(directory: directory).loadAll().map(\.text), ["precious"])
+            let left = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            expectEqual(left.count, 2, "only the draft and its metadata")
+        }
+
+        test("blank and saved documents are not sent to the Trash") {
+            let pane = makePane()
+            var count = 0
+            pane.draftStore.moveToTrash = { _ in count += 1 }
+            type(pane, " \n ")
+            expectTrue(pane.trashDraft())
+
+            type(pane, "kept")
+            _ = try? pane.save(to: scratchDirectory("trash-saved").appendingPathComponent("a.txt"))
+            type(pane, " edited")
+            expectFalse(pane.trashDraft(), "a real file is not a draft")
+            expectEqual(count, 0)
+        }
+
+        test("only an untitled document with text closes to the Trash") {
+            let pane = makePane()
+            expectFalse(pane.closesToTrash, "nothing in it")
+            type(pane, " \n ")
+            expectFalse(pane.closesToTrash, "blank space only")
+            type(pane, "words")
+            expectTrue(pane.closesToTrash)
+            _ = try? pane.save(to: scratchDirectory("closes").appendingPathComponent("a.txt"))
+            expectFalse(pane.closesToTrash, "it is a file now")
+        }
+
+        test("a trashed document is named after its first line") {
+            expectEqual(DraftStore.fileName(for: "\n\n  hello there \nmore"), "hello there")
+            expectEqual(DraftStore.fileName(for: "...\n"), "Untitled")
+            expectEqual(DraftStore.fileName(for: "שלום עולם"), "שלום עולם")
+        }
     }
 }
