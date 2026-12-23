@@ -108,7 +108,7 @@ extension Theme {
             gutterForeground: NSColor(hex: 0x464B56),
             gutterActiveForeground: NSColor(hex: 0x6C7380),
             chrome: NSColor(hex: 0x0B0E14),
-            chromeBorder: NSColor(hex: 0x565B66),
+            chromeBorder: NSColor(hex: 0x3D424D),
             tabActiveBackground: NSColor(hex: 0x0D1017),
             tabActiveForeground: NSColor(hex: 0xBFBDB6),
             tabInactiveForeground: NSColor(hex: 0x565B66),
