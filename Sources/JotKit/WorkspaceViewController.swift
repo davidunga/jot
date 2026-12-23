@@ -61,6 +61,8 @@ final class WorkspaceViewController: NSViewController,
 
     private let tabBar = TabBarView()
     let statusBar = StatusBarView()
+    /// Placed in the titlebar by the window controller; kept here for its theme.
+    let viewMenuButton = ViewMenuButton()
     private lazy var statusBarBottom =
         statusBar.bottomAnchor.constraint(equalTo: view.bottomAnchor)
     private let container = BackgroundView()
@@ -175,6 +177,7 @@ final class WorkspaceViewController: NSViewController,
         view.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         tabBar.theme = theme
         statusBar.theme = theme
+        viewMenuButton.theme = theme
         container.fillColor = theme.background
         scrollFade.color = theme.background
         panes.forEach { $0.apply(theme: theme) }
@@ -535,6 +538,11 @@ final class WorkspaceViewController: NSViewController,
     func tabBar(_ bar: TabBarView, didRequestRevealAt index: Int) {
         guard panes.indices.contains(index), let url = panes[index].url else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func tabBar(_ bar: TabBarView, didRequestSaveAsAt index: Int) {
+        guard panes.indices.contains(index) else { return }
+        save(pane: panes[index], forcingPanel: true)
     }
 
     func tabBarDidRequestNewTab(_ bar: TabBarView) {

@@ -49,6 +49,17 @@ func menuTests() {
             expectEqual(Settings.shared.themePreference, .light)
         }
 
+        test("the titlebar dropdown is the View menu") {
+            let controller = MainWindowController()
+            let button = controller.workspace.viewMenuButton
+            expectTrue(button.window === controller.window, "the button is in the window")
+            expectEqual(button.menu?.items.map(\.title), submenu("View")?.items.map(\.title))
+            for item in button.menu?.items ?? [] {
+                guard let action = item.action, item.submenu == nil else { continue }
+                expectTrue(controller.workspace.responds(to: action), item.title)
+            }
+        }
+
         test("the View menu hides the status bar and gives its space to the editor") {
             guard let item = submenu("View")?.items.first(where: { $0.title == "Status Bar" }) else {
                 check(false, "no Status Bar item in the View menu")

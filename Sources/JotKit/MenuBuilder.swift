@@ -62,7 +62,9 @@ enum MenuBuilder {
         main.addItem(appMenu())
         main.addItem(fileMenu())
         main.addItem(editMenu())
-        main.addItem(viewMenu())
+        let viewItem = NSMenuItem()
+        viewItem.submenu = viewMenu()
+        main.addItem(viewItem)
         main.addItem(textMenu())
         main.addItem(languageMenu())
         main.addItem(windowMenu())
@@ -166,8 +168,9 @@ enum MenuBuilder {
 
     // MARK: - View
 
-    private static func viewMenu() -> NSMenuItem {
-        let root = NSMenuItem()
+    /// Built anew for each caller: the menu bar has one, and so does the
+    /// titlebar of every window.
+    static func viewMenu() -> NSMenu {
         let menu = NSMenu(title: "View")
 
         menu.addItem(item("Increase Font Size", #selector(WorkspaceViewController.increaseFontSize(_:)), "+"))
@@ -189,8 +192,7 @@ enum MenuBuilder {
         themeItem.submenu = themeMenu
         menu.addItem(themeItem)
 
-        root.submenu = menu
-        return root
+        return menu
     }
 
     // MARK: - Text direction

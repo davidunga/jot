@@ -23,11 +23,11 @@ func tabBarTests() {
             expectEqual(menu?.items.map(\.tag), [0, 0])
         }
 
-        test("a document with no file has nothing to copy or reveal") {
+        test("a document with no file offers to be saved instead") {
             let menu = makeTabBar().contextMenu(forTabAt: 1)
-            expectEqual(menu?.items.map(\.title), ["Copy Path", "Reveal in Finder"],
-                        "the commands stay visible")
-            expectTrue(menu?.items.allSatisfy { !$0.isEnabled } ?? false, "but are unavailable")
+            expectEqual(menu?.items.map(\.title), ["Save As…"])
+            expectTrue(menu?.items.allSatisfy(\.isEnabled) ?? false, "it is available")
+            expectEqual(menu?.items.map(\.tag), [1], "for the tab it was raised on")
         }
 
         test("there is no menu for an index with no tab") {

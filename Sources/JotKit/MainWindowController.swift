@@ -25,6 +25,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.contentViewController = workspace
         window.title = "Jot"
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.view = workspace.viewMenuButton
+        accessory.layoutAttribute = .right
+        window.addTitlebarAccessoryViewController(accessory)
         window.backgroundColor = Settings.shared.theme(for: window.effectiveAppearance).chrome
         window.center()
     }

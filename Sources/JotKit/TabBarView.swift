@@ -5,7 +5,7 @@ struct TabItem {
     var isDirty: Bool
     var tooltip: String
     /// Nil for a document that has never been saved, which is what decides
-    /// whether the path commands in the context menu have anything to act on.
+    /// whether the context menu offers the path commands or Save As.
     var url: URL?
     /// Closing the tab moves its text to the Trash, so its close button shows
     /// a trash can in place of the cross.
@@ -17,6 +17,7 @@ protocol TabBarViewDelegate: AnyObject {
     func tabBar(_ bar: TabBarView, didCloseTabAt index: Int)
     func tabBar(_ bar: TabBarView, didRequestCopyPathAt index: Int)
     func tabBar(_ bar: TabBarView, didRequestRevealAt index: Int)
+    func tabBar(_ bar: TabBarView, didRequestSaveAsAt index: Int)
     func tabBarDidRequestNewTab(_ bar: TabBarView)
 }
 
@@ -311,18 +312,23 @@ final class TabBarView: NSView {
 
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let hasFile = items[index].url != nil
-        for (title, action) in [("Copy Path", #selector(copyPath(_:))),
-                                ("Reveal in Finder", #selector(revealInFinder(_:)))] {
+        // An unsaved document has no path to copy and nothing on disk to show;
+        // what it can do is become a file.
+        let commands: [(String, Selector)] = items[index].url == nil
+            ? [("Save As…", #selector(saveAs(_:)))]
+            : [("Copy Path", #selector(copyPath(_:))),
+               ("Reveal in Finder", #selector(revealInFinder(_:)))]
+        for (title, action) in commands {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             item.tag = index
-            // An unsaved document has no path to copy and nothing on disk to
-            // show, so both read as unavailable rather than going missing.
-            item.isEnabled = hasFile
             menu.addItem(item)
         }
         return menu
+    }
+
+    @objc private func saveAs(_ sender: NSMenuItem) {
+        delegate?.tabBar(self, didRequestSaveAsAt: sender.tag)
     }
 
     @objc private func copyPath(_ sender: NSMenuItem) {
