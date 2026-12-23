@@ -6,15 +6,11 @@
   Jot<br>
 </h1>
 
-
-
 <h3 align="center">
-A lightweight editor for macOS.
+A no-nonsense text|code editor for macOS.
 </h3>
 
-<hr>
-
-<p align="center">
+<p align="left">
   - No plugins<br>
   - No AI integration<br>
   - Supports RTL languages
