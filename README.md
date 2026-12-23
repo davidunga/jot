@@ -1,5 +1,8 @@
 <h1 align="center">
-  <img src="docs/icon.png" width="96" alt="Jot icon"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
+    <img src="docs/icon.png" width="96" alt="Jot icon">
+  </picture><br>
   Jot<br>
 </h1>
 

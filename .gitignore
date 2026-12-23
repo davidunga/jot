@@ -1,7 +1,6 @@
 # Build output
 .build/
 Jot.app/
-Resources/Jot.icns
 Jot.app.zip
 
 # Xcode / SwiftPM

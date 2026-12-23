@@ -6,17 +6,17 @@ TESTBIN  := .build/tests/jot-tests
 SOURCES  := $(wildcard Sources/JotKit/*.swift)
 TESTS    := $(wildcard Tests/Runner/*.swift)
 
-.PHONY: all app run debug test bench icon install clean
+.PHONY: all app run debug test bench install clean
 
 all: app
 
-app: icon
+app:
 	swift build -c release
 	rm -rf $(APP)
 	mkdir -p $(CONTENTS)/MacOS $(CONTENTS)/Resources
 	cp $(BINARY) $(CONTENTS)/MacOS/Jot
 	cp Resources/Info.plist $(CONTENTS)/Info.plist
-	@if [ -f Resources/Jot.icns ]; then cp Resources/Jot.icns $(CONTENTS)/Resources/; fi
+	cp Resources/Jot.icns $(CONTENTS)/Resources/
 	@codesign --force --sign - $(APP) 2>/dev/null || true
 	@echo "Built $(APP)"
 
@@ -55,13 +55,10 @@ shot:
 	.build/release/JotShot docs/screenshot-light.png --light --size 900x620 Samples/demo.swift Samples/hebrew.md
 	@echo "Wrote docs/screenshot-{dark,light}.png"
 
-icon:
-	@if [ ! -f Resources/Jot.icns ]; then swift Tools/MakeIcon.swift Resources/Jot.icns; fi
-
 install: app
 	rm -rf /Applications/$(APP)
 	cp -R $(APP) /Applications/
 	@echo "Installed to /Applications/$(APP)"
 
 clean:
-	rm -rf .build $(APP) $(APP).zip Resources/Jot.icns
+	rm -rf .build $(APP) $(APP).zip
