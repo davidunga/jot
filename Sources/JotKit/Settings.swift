@@ -32,6 +32,7 @@ final class Settings {
             "theme": ThemePreference.system.rawValue,
             "wrapsLines": false,
             "showsLineNumbers": true,
+            "showsStatusBar": true,
             "tabWidth": 2,
             "insertsSpaces": false,
             "showsInvisibleMarks": true,
@@ -65,6 +66,11 @@ final class Settings {
     var showsLineNumbers: Bool {
         get { defaults.bool(forKey: "showsLineNumbers") }
         set { defaults.set(newValue, forKey: "showsLineNumbers"); changed() }
+    }
+
+    var showsStatusBar: Bool {
+        get { defaults.bool(forKey: "showsStatusBar") }
+        set { defaults.set(newValue, forKey: "showsStatusBar"); changed() }
     }
 
     var tabWidth: Int {

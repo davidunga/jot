@@ -48,5 +48,44 @@ func menuTests() {
             workspace.setThemePreference(light)
             expectEqual(Settings.shared.themePreference, .light)
         }
+
+        test("the View menu hides the status bar and gives its space to the editor") {
+            guard let item = submenu("View")?.items.first(where: { $0.title == "Status Bar" }) else {
+                check(false, "no Status Bar item in the View menu")
+                return
+            }
+            let original = Settings.shared.showsStatusBar
+            defer { Settings.shared.showsStatusBar = original }
+            Settings.shared.showsStatusBar = true
+
+            let workspace = WorkspaceViewController()
+            let window = NSWindow(contentViewController: workspace)
+            window.setContentSize(NSSize(width: 800, height: 600))
+            let pane = workspace.newTab(nil)
+            window.layoutIfNeeded()
+            let shownHeight = pane.frame.height
+
+            _ = workspace.validateMenuItem(item)
+            expectEqual(item.state, .on)
+            expectEqual(pane.superview?.frame.minY, StatusBarView.preferredHeight)
+
+            workspace.toggleStatusBar(item)
+            window.layoutIfNeeded()
+            _ = workspace.validateMenuItem(item)
+            expectEqual(item.state, .off)
+            expectTrue(workspace.statusBar.isHidden)
+            expectEqual(pane.superview?.frame.minY, 0, "the editor reaches the window's edge")
+            expectEqual(pane.frame.height, shownHeight + StatusBarView.preferredHeight)
+
+            // A window opened while the bar is off starts without it.
+            let second = WorkspaceViewController()
+            _ = second.view
+            expectTrue(second.statusBar.isHidden)
+
+            workspace.toggleStatusBar(item)
+            window.layoutIfNeeded()
+            expectTrue(!workspace.statusBar.isHidden)
+            expectEqual(pane.frame.height, shownHeight)
+        }
     }
 }

@@ -60,7 +60,9 @@ final class WorkspaceViewController: NSViewController,
     private(set) var selectedIndex = 0
 
     private let tabBar = TabBarView()
-    private let statusBar = StatusBarView()
+    let statusBar = StatusBarView()
+    private lazy var statusBarBottom =
+        statusBar.bottomAnchor.constraint(equalTo: view.bottomAnchor)
     private let container = BackgroundView()
     private let resizeBorder = WindowResizeBorder()
     private(set) var theme: Theme = .dark
@@ -107,7 +109,7 @@ final class WorkspaceViewController: NSViewController,
             statusBar.topAnchor.constraint(equalTo: container.bottomAnchor),
             statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            statusBarBottom,
             statusBar.heightAnchor.constraint(equalToConstant: StatusBarView.preferredHeight),
 
             // Everything below the tab strip; see WindowResizeBorder for why
@@ -120,6 +122,7 @@ final class WorkspaceViewController: NSViewController,
 
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged),
                                                name: .jotSettingsChanged, object: nil)
+        refreshStatusBarVisibility()
         refreshTheme()
     }
 
@@ -147,7 +150,16 @@ final class WorkspaceViewController: NSViewController,
     // MARK: - Theme
 
     @objc private func settingsChanged() {
+        refreshStatusBarVisibility()
         refreshTheme()
+    }
+
+    /// Hidden, the bar keeps its height and sits just past the bottom edge, so
+    /// the editor above it, which ends where the bar begins, fills the window.
+    private func refreshStatusBarVisibility() {
+        let shows = Settings.shared.showsStatusBar
+        statusBar.isHidden = !shows
+        statusBarBottom.constant = shows ? 0 : StatusBarView.preferredHeight
     }
 
     private func refreshTheme() {
@@ -452,6 +464,10 @@ final class WorkspaceViewController: NSViewController,
         Settings.shared.showsLineNumbers.toggle()
     }
 
+    @objc func toggleStatusBar(_ sender: Any?) {
+        Settings.shared.showsStatusBar.toggle()
+    }
+
     @objc func toggleInvisibleMarks(_ sender: Any?) {
         Settings.shared.showsInvisibleMarks.toggle()
     }
@@ -479,6 +495,8 @@ final class WorkspaceViewController: NSViewController,
             menuItem.state = Settings.shared.wrapsLines ? .on : .off
         case #selector(toggleLineNumbers(_:)):
             menuItem.state = Settings.shared.showsLineNumbers ? .on : .off
+        case #selector(toggleStatusBar(_:)):
+            menuItem.state = Settings.shared.showsStatusBar ? .on : .off
         case #selector(toggleInvisibleMarks(_:)):
             menuItem.state = Settings.shared.showsInvisibleMarks ? .on : .off
         case #selector(selectTabByNumber(_:)):

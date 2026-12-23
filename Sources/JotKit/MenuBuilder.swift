@@ -176,6 +176,7 @@ enum MenuBuilder {
         menu.addItem(.separator())
         menu.addItem(item("Wrap Lines", #selector(WorkspaceViewController.toggleWrapsLines(_:)), "w", [.command, .option]))
         menu.addItem(item("Line Numbers", #selector(WorkspaceViewController.toggleLineNumbers(_:))))
+        menu.addItem(item("Status Bar", #selector(WorkspaceViewController.toggleStatusBar(_:))))
         menu.addItem(item("Show Invisible Marks", #selector(WorkspaceViewController.toggleInvisibleMarks(_:))))
         menu.addItem(.separator())
 
