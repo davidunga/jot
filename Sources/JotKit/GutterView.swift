@@ -28,6 +28,12 @@ final class GutterView: NSView {
         // See BackgroundView: the dirty rect spans the window, not this view.
         dirtyRect.intersection(bounds).fill()
 
+        // Nor is a view guaranteed to clip its own drawing: the number of a
+        // half-scrolled line would be drawn up over the tab strip.
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(rect: bounds).addClip()
+
         guard let pane else { return }
         let textView = pane.textView
         guard let layoutManager = textView.layoutManager,

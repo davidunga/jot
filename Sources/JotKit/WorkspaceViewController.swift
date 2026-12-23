@@ -64,6 +64,7 @@ final class WorkspaceViewController: NSViewController,
     private lazy var statusBarBottom =
         statusBar.bottomAnchor.constraint(equalTo: view.bottomAnchor)
     private let container = BackgroundView()
+    private let scrollFade = ScrollFadeView()
     private let resizeBorder = WindowResizeBorder()
     private(set) var theme: Theme = .dark
 
@@ -87,10 +88,12 @@ final class WorkspaceViewController: NSViewController,
         container.translatesAutoresizingMaskIntoConstraints = false
         tabBar.translatesAutoresizingMaskIntoConstraints = false
         statusBar.translatesAutoresizingMaskIntoConstraints = false
+        scrollFade.translatesAutoresizingMaskIntoConstraints = false
         resizeBorder.translatesAutoresizingMaskIntoConstraints = false
 
         root.addSubview(tabBar)
         root.addSubview(container)
+        root.addSubview(scrollFade)
         root.addSubview(statusBar)
         // Last, so it lies over the editor and the status bar and sees a click
         // near a window edge before either of them does.
@@ -105,6 +108,11 @@ final class WorkspaceViewController: NSViewController,
             container.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             container.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+
+            scrollFade.topAnchor.constraint(equalTo: container.topAnchor),
+            scrollFade.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollFade.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scrollFade.heightAnchor.constraint(equalToConstant: ScrollFadeView.preferredHeight),
 
             statusBar.topAnchor.constraint(equalTo: container.bottomAnchor),
             statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -168,6 +176,7 @@ final class WorkspaceViewController: NSViewController,
         tabBar.theme = theme
         statusBar.theme = theme
         container.fillColor = theme.background
+        scrollFade.color = theme.background
         panes.forEach { $0.apply(theme: theme) }
         view.window?.backgroundColor = theme.chrome
         refreshChrome()
