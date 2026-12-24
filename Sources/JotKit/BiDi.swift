@@ -30,80 +30,32 @@ enum BiDi {
 
     // MARK: - Strong character classification
 
-    /// Scalars with a strong right-to-left bidi class (R or AL).
-    @inline(__always)
+    // LRM, RLM and ALM have strong classes in the standard, and are passed over
+    // here all the same: an invisible character should not decide which way a
+    // line runs. They still do their work on the text around them, and a
+    // paragraph can be given a direction outright from the Text menu.
+
+    /// Scalars with bidi class R or AL.
     static func isStrongRTL(_ v: UInt32) -> Bool {
-        switch v {
-        case 0x0590...0x05FF:               // Hebrew
-            return true
-        case 0x0600...0x06FF:               // Arabic
-            // Arabic-Indic digits and numeric separators are AN/ET, not strong.
-            if (0x0660...0x0669).contains(v) { return false }
-            if (0x06F0...0x06F9).contains(v) { return false }
-            if v == 0x066B || v == 0x066C { return false }
-            if v == 0x0600 || v == 0x0601 || v == 0x0602 || v == 0x0603 { return false }
-            if v == 0x061C { return false }  // ALM is a control, not strong
-            return true
-        case 0x0700...0x074F:               // Syriac
-            return true
-        case 0x0750...0x077F:               // Arabic Supplement
-            return true
-        case 0x0780...0x07BF:               // Thaana
-            return true
-        case 0x07C0...0x07FF:               // NKo
-            return true
-        case 0x0800...0x083F:               // Samaritan
-            return true
-        case 0x0840...0x085F:               // Mandaic
-            return true
-        case 0x0860...0x08FF:               // Syriac Sup. / Arabic Extended A-B
-            return true
-        case 0xFB1D...0xFB4F:               // Hebrew presentation forms
-            return true
-        case 0xFB50...0xFDFF:               // Arabic presentation forms A
-            return true
-        case 0xFE70...0xFEFF:               // Arabic presentation forms B
-            return true
-        case 0x10800...0x10FFF:             // Cypriot, Phoenician, Kharoshthi, ...
-            return true
-        case 0x1E800...0x1EFFF:             // Mende Kikakui, Adlam, Arabic Math
-            return true
-        default:
-            return false
-        }
+        // No script between Samaritan's block and the presentation forms is RTL.
+        guard v >= 0x0590, !(0x0900..<0xFB1D).contains(v), !isControl(v) else { return false }
+        return contains(v, in: BidiClasses.rightToLeft)
     }
 
-    /// Scalars with a strong left-to-right bidi class (L). Deliberately an
-    /// approximation — it only has to be right about the *first* strong
-    /// character, and everything not covered here falls through as neutral.
-    @inline(__always)
+    /// Scalars with bidi class L.
     static func isStrongLTR(_ v: UInt32) -> Bool {
-        switch v {
-        case 0x41...0x5A, 0x61...0x7A:      // ASCII letters
-            return true
-        case 0x00C0...0x02AF:               // Latin supplement / extended
-            return true
-        case 0x0370...0x03FF, 0x0400...0x052F:  // Greek, Cyrillic
-            return true
-        case 0x0900...0x109F:               // Indic + SE Asian scripts
-            return true
-        case 0x10A0...0x10FF, 0x1100...0x11FF:  // Georgian, Hangul Jamo
-            return true
-        case 0x1E00...0x1FFF:               // Latin/Greek extended additional
-            return true
-        case 0x2C00...0x2DFF, 0x2E80...0xA4CF:  // Glagolitic ... Yi
-            return true
-        case 0xAC00...0xD7AF:               // Hangul syllables
-            return true
-        case 0xF900...0xFAFF:               // CJK compatibility ideographs
-            return true
-        case 0x1F00...0x1FFF:
-            return true
-        case 0x20000...0x2FA1F:             // CJK extension planes
-            return true
-        default:
-            return false
+        if v < 0x80 { return (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) }
+        return !isControl(v) && contains(v, in: BidiClasses.leftToRight)
+    }
+
+    /// Binary search over first/last pairs.
+    private static func contains(_ v: UInt32, in ranges: [UInt32]) -> Bool {
+        var (low, high) = (0, ranges.count / 2)
+        while low < high {
+            let middle = (low + high) / 2
+            if v > ranges[middle * 2 + 1] { low = middle + 1 } else { high = middle }
         }
+        return low * 2 < ranges.count && v >= ranges[low * 2]
     }
 
     /// The Unicode explicit bidirectional formatting characters. These are
@@ -144,8 +96,21 @@ enum BiDi {
 
     // MARK: - Direction resolution
 
+    /// What to call an invisible character: a bidi control, or one of the
+    /// spaces and joiners that are marked alongside them.
+    static func invisibleName(_ v: UInt32) -> String? {
+        switch v {
+        case 0x00A0: return "NBSP — no-break space"
+        case 0x200B: return "ZWSP — zero-width space"
+        case 0x200C: return "ZWNJ — zero-width non-joiner"
+        case 0x200D: return "ZWJ — zero-width joiner"
+        case 0xFEFF: return "BOM — zero-width no-break space"
+        default: return controlName(v)
+        }
+    }
+
     /// Rule P2/P3: scan for the first strong character, ignoring anything
-    /// inside an isolate. Returns `.neutral` when the text has no strong
+    /// inside an isolate — up to its PDI or, failing one, the paragraph's end. Returns `.neutral` when the text has no strong
     /// character at all (pure punctuation, digits, or empty).
     static func firstStrongDirection(in text: NSString, range: NSRange) -> TextDirection {
         let end = min(NSMaxRange(range), text.length)
@@ -155,7 +120,12 @@ enum BiDi {
         var buffer = [unichar](repeating: 0, count: 0)
         let chunkSize = 512
         while i < end {
-            let chunkLength = min(chunkSize, end - i)
+            var chunkLength = min(chunkSize, end - i)
+            // A surrogate pair on the seam waits for the next chunk.
+            if chunkLength > 1, i + chunkLength < end,
+               UTF16.isLeadSurrogate(text.character(at: i + chunkLength - 1)) {
+                chunkLength -= 1
+            }
             buffer = [unichar](repeating: 0, count: chunkLength)
             text.getCharacters(&buffer, range: NSRange(location: i, length: chunkLength))
 
@@ -179,6 +149,8 @@ enum BiDi {
                     isolateDepth += 1
                 case 0x2069:
                     if isolateDepth > 0 { isolateDepth -= 1 }
+                case 0x0A, 0x0D, 0x1C...0x1E, 0x85, 0x2029:
+                    isolateDepth = 0
                 default:
                     if isolateDepth == 0 {
                         if isStrongRTL(scalar) { return .rtl }
@@ -212,7 +184,9 @@ enum BiDi {
             var buffer = [unichar](repeating: 0, count: chunkLength)
             text.getCharacters(&buffer, range: NSRange(location: i, length: chunkLength))
             for unit in buffer where unit >= 0x0590 {
-                if isStrongRTL(UInt32(unit)) { return true }
+                // Outside the BMP, the RTL scripts fill these leads' blocks.
+                if isStrongRTL(UInt32(unit)) || unit == 0xD802 || unit == 0xD803
+                    || unit == 0xD83A || unit == 0xD83B { return true }
             }
             i += chunkLength
         }

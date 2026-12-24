@@ -203,7 +203,10 @@ private func benchmarkEditing() {
         ("mixed scripts, 1.9M units", repeated(mixed, units: 1_900_000)),
         ("mixed scripts, 2.1M units", repeated(mixed, units: 2_100_000)),
         ("mixed scripts, 8M units", repeated(mixed, units: 8_000_000)),
-        ("one 200K-unit line", repeated("lorem ipsum שלום dolor ", units: 200_000))
+        ("one 200K-unit line", repeated("lorem ipsum dolor sit ", units: 200_000)),
+        // TextKit's cost here grows with the square of the direction changes
+        // on the line, so this one is kept small.
+        ("one 20K-unit mixed line", repeated("lorem ipsum שלום dolor ", units: 20_000))
     ]
     for (name, source) in documents {
         let file = FileManager.default.temporaryDirectory

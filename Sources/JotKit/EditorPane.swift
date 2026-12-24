@@ -31,6 +31,9 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     let scrollView = NSScrollView()
     let gutter = GutterView()
     let highlighter: Highlighter
+    /// Each document's own. A text view otherwise borrows its window's, and
+    /// undoing in one tab would then reach into the others.
+    private let documentUndoManager = UndoManager()
 
     private(set) var url: URL?
     private(set) var isDirty = false
@@ -57,6 +60,12 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
 
     private var lastEditedRange = NSRange(location: 0, length: 0)
     private var hasPendingEdit = false
+
+    /// Marks a paragraph whose direction was set by hand. It is kept on the
+    /// text so that it moves with it, and lasts as long as the tab: plain text
+    /// has nowhere to save it.
+    private static let paragraphDirectionKey = NSAttributedString.Key("JotParagraphDirection")
+    private var hasParagraphDirections = false
 
     /// The text as it exists wherever the document is stored — the file on disk
     /// for a saved document, the empty string for one that has never been
@@ -110,20 +119,31 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     var title: String {
-        url?.lastPathComponent ?? "Untitled"
+        url?.lastPathComponent ?? openingLine(limit: 32) ?? "Untitled"
+    }
+
+    var suggestedFileName: String {
+        url?.lastPathComponent ?? DraftStore.fileName(for: storage.string)
+    }
+
+    /// What tells one untitled document from another: the first line with
+    /// anything on it.
+    private func openingLine(limit: Int) -> String? {
+        // Read from a bounded prefix — this runs on every chrome refresh, and
+        // a pasted buffer can be a single enormous line.
+        let text = storage.string as NSString
+        let head = text.substring(with: NSRange(location: 0, length: min(text.length, 200)))
+        let visible = head.unicodeScalars.filter { $0 == "\u{A0}" || BiDi.invisibleName($0.value) == nil }
+        guard let line = String(String.UnicodeScalarView(visible)).split(whereSeparator: \.isNewline)
+            .map({ $0.trimmingCharacters(in: .whitespaces) })
+            .first(where: { !$0.isEmpty }) else { return nil }
+        return line.count <= limit ? line
+            : line.prefix(limit - 1).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     var toolTipText: String {
         if let url { return url.path }
-        // Restored drafts all read “Untitled” in the strip, so the tooltip
-        // carries the one thing that tells them apart: their opening line.
-        // Read from a bounded prefix — this runs on every chrome refresh, and
-        // a pasted buffer can be a single enormous line.
-        let text = storage.string as NSString
-        let head = text.substring(with: NSRange(location: 0, length: min(text.length, 80)))
-        let first = head.prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces)
-        guard !first.isEmpty else { return "Unsaved document" }
-        return first.count < 80 ? first : "\(first)…"
+        return openingLine(limit: 80) ?? "Unsaved document"
     }
 
     // MARK: - Construction
@@ -372,12 +392,12 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
             textView.baseWritingDirection = documentDirection == .rtl ? .rightToLeft : .leftToRight
             if rescanDocument {
                 // Paragraph-by-paragraph resolution is the interesting case but
-                // it is O(document); on very large files fall back to a single
-                // base direction rather than stalling the open.
-                if text.length > 2_000_000 || !BiDi.containsRTL(in: text, range: full) {
-                    applyUniformStyle(documentDirection == .rtl ? rtlStyle : ltrStyle, range: full)
-                } else {
+                // it is O(document) — some 35 ms per million characters, once
+                // per open — so text with no RTL in it is spared.
+                if hasParagraphDirections || BiDi.containsRTL(in: text, range: full) {
                     applyParagraphDirections(in: full)
+                } else {
+                    applyUniformStyle(documentDirection == .rtl ? rtlStyle : ltrStyle, range: full)
                 }
             }
         }
@@ -408,12 +428,15 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         guard block.length > 0 else { return }
 
         let fallback = documentDirection == .rtl ? rtlStyle : ltrStyle
-        storage.beginEditing()
+        // Opened only once there is something to change: even an empty edit
+        // makes the layout manager measure the whole paragraph again.
+        var isEditing = false
         var cursor = block.location
         let end = NSMaxRange(block)
         while cursor < end {
             let paragraph = text.paragraphRange(for: NSRange(location: cursor, length: 0))
-            let direction = BiDi.firstStrongDirection(in: text, range: paragraph)
+            let direction = (hasParagraphDirections ? chosenDirection(of: paragraph) : nil)
+                ?? BiDi.firstStrongDirection(in: text, range: paragraph)
             let style: NSParagraphStyle
             switch direction {
             case .rtl: style = rtlStyle
@@ -425,11 +448,68 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
             // Identity check: the styles are shared singletons, so this skips
             // a relayout on every keystroke in an unchanged paragraph.
             if existing !== style {
+                if !isEditing { storage.beginEditing() }
+                isEditing = true
                 storage.addAttribute(.paragraphStyle, value: style, range: paragraph)
             }
             cursor = max(NSMaxRange(paragraph), cursor + 1)
         }
+        if isEditing { storage.endEditing() }
+    }
+
+    /// Gives the selected paragraphs a direction of their own, or with nil
+    /// returns them to following their text.
+    func setParagraphDirection(_ direction: TextDirection?) {
+        guard directionMode == .auto else { return }
+        let text = storage.string as NSString
+        let value = direction == .rtl ? 1 : 0
+        if direction != nil { hasParagraphDirections = true }
+
+        storage.beginEditing()
+        for selection in textView.selectedRanges {
+            let paragraphs = text.paragraphRange(for: selection.rangeValue)
+            storage.removeAttribute(Self.paragraphDirectionKey, range: paragraphs)
+            if direction != nil {
+                storage.addAttribute(Self.paragraphDirectionKey, value: value, range: paragraphs)
+            }
+        }
         storage.endEditing()
+        for selection in textView.selectedRanges {
+            applyParagraphDirections(in: selection.rangeValue)
+        }
+
+        // For what is typed next, which on an empty line is all there is.
+        textView.typingAttributes[Self.paragraphDirectionKey] = direction == nil ? nil : value
+        let resolved = direction ?? documentDirection
+        textView.typingAttributes[.paragraphStyle] = resolved == .rtl ? rtlStyle : ltrStyle
+        gutter.needsDisplay = true
+        textView.needsDisplay = true
+    }
+
+    /// The direction set by hand at the caret, if there is one.
+    var paragraphDirection: TextDirection? {
+        guard hasParagraphDirections else { return nil }
+        let paragraph = (storage.string as NSString).paragraphRange(for: textView.selectedRange())
+        guard paragraph.length > 0 else {
+            return Self.direction(textView.typingAttributes[Self.paragraphDirectionKey])
+        }
+        return chosenDirection(of: paragraph)
+    }
+
+    private static func direction(_ value: Any?) -> TextDirection? {
+        (value as? Int).map { $0 == 1 ? .rtl : .ltr }
+    }
+
+    /// Looks through the whole paragraph, since text put in at the very start
+    /// of it arrives without the mark.
+    private func chosenDirection(of paragraph: NSRange) -> TextDirection? {
+        var found: TextDirection?
+        storage.enumerateAttribute(Self.paragraphDirectionKey, in: paragraph) { value, _, stop in
+            guard let direction = Self.direction(value) else { return }
+            found = direction
+            stop.pointee = true
+        }
+        return found
     }
 
     // MARK: - Highlighting
@@ -466,7 +546,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         discardDraft()
         markClean()
         language = Languages.detect(url: url, contents: contents.text)
-        textView.undoManager?.removeAllActions()
+        documentUndoManager.removeAllActions()
         delegate?.editorPaneDidChangeState(self)
     }
 
@@ -492,11 +572,12 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         directionMode = DirectionMode(rawValue: draft.direction) ?? .auto
         draftNeedsWrite = false
         draftMetadataNeedsWrite = false
-        textView.undoManager?.removeAllActions()
+        documentUndoManager.removeAllActions()
         delegate?.editorPaneDidChangeState(self)
     }
 
     func setContents(_ text: String) {
+        hasParagraphDirections = false
         let full = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
         storage.replaceCharacters(in: full, with: text)
@@ -748,6 +829,20 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         return (line + 1, column + 1, selection.length)
     }
 
+    /// The name of the invisible character the caret is up against, or that is
+    /// all the selection holds. The one after the caret wins.
+    var invisibleAtCaret: String? {
+        let text = storage.string as NSString
+        let selection = textView.selectedRange()
+        guard selection.length <= 1 else { return nil }
+        let candidates = selection.length == 1 ? [selection.location]
+            : [selection.location, selection.location - 1]
+        for index in candidates where index >= 0 && index < text.length {
+            if let name = BiDi.invisibleName(UInt32(text.character(at: index))) { return name }
+        }
+        return nil
+    }
+
     // MARK: - NSTextStorageDelegate
 
     func textStorage(_ textStorage: NSTextStorage,
@@ -761,6 +856,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     // MARK: - NSTextViewDelegate
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        documentUndoManager
+    }
 
     func textDidChange(_ notification: Notification) {
         updateDirtyState()

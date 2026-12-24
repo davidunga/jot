@@ -201,12 +201,27 @@ enum MenuBuilder {
         let root = NSMenuItem()
         let menu = NSMenu(title: "Text")
 
+        // Left arrow for right-to-left, pointing where the text goes: this is
+        // the system's shortcut for a paragraph, and the document's is Shift
+        // on top of it.
+        let paragraph: [(String, Selector, Int?)] = [
+            ("Paragraph: Automatic", #selector(NSResponder.makeBaseWritingDirectionNatural(_:)), nil),
+            ("Paragraph: Left-to-Right", #selector(NSResponder.makeBaseWritingDirectionLeftToRight(_:)),
+             NSRightArrowFunctionKey),
+            ("Paragraph: Right-to-Left", #selector(NSResponder.makeBaseWritingDirectionRightToLeft(_:)),
+             NSLeftArrowFunctionKey)
+        ]
+        for (title, action, key) in paragraph {
+            menu.addItem(item(title, action, key.map(arrow) ?? "", [.command, .control]))
+        }
+        menu.addItem(.separator())
+
         let action = #selector(WorkspaceViewController.setDirectionMode(_:))
-        menu.addItem(item("Direction: Automatic", action, "", [], tag: DirectionMode.auto.rawValue))
-        menu.addItem(item("Direction: Left-to-Right", action, arrow(NSLeftArrowFunctionKey),
-                          [.command, .control], tag: DirectionMode.forceLTR.rawValue))
-        menu.addItem(item("Direction: Right-to-Left", action, arrow(NSRightArrowFunctionKey),
-                          [.command, .control], tag: DirectionMode.forceRTL.rawValue))
+        menu.addItem(item("Document: Automatic", action, "", [], tag: DirectionMode.auto.rawValue))
+        menu.addItem(item("Document: Left-to-Right", action, arrow(NSRightArrowFunctionKey),
+                          [.command, .control, .shift], tag: DirectionMode.forceLTR.rawValue))
+        menu.addItem(item("Document: Right-to-Left", action, arrow(NSLeftArrowFunctionKey),
+                          [.command, .control, .shift], tag: DirectionMode.forceRTL.rawValue))
         menu.addItem(.separator())
 
         let controlsItem = NSMenuItem(title: "Insert Bidi Control", action: nil, keyEquivalent: "")

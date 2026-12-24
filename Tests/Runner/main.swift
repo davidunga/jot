@@ -16,6 +16,7 @@ if !benchmarkOnly {
     windowResizeBorderTests()
     documentStateTests()
     saveSafetyTests()
+    editorCorrectionTests()
 
     print("\n\(Harness.testCount) tests, \(Harness.checkCount) checks, \(Harness.failures.count) failures")
     for failure in Harness.failures {

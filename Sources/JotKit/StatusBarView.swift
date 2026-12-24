@@ -86,6 +86,7 @@ final class StatusBarView: NSView {
         if position.selection > 0 {
             text += "  (\(position.selection) selected)"
         }
+        if let name = pane.invisibleAtCaret { text += "   \(name)" }
         positionLabel.stringValue = text
 
         languagePopup.selectItem(withTitle: pane.language.name)

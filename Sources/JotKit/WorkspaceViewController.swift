@@ -400,7 +400,7 @@ final class WorkspaceViewController: NSViewController,
     func save(pane: EditorPane, forcingPanel: Bool) -> Bool {
         var destination: URL?
         if forcingPanel || pane.url == nil {
-            guard let chosen = dialogs.destination(pane.title) else { return false }
+            guard let chosen = dialogs.destination(pane.suggestedFileName) else { return false }
             destination = chosen
         }
         var consent: SaveConsent = []
@@ -483,7 +483,7 @@ final class WorkspaceViewController: NSViewController,
     }
 
     private func copyName(for pane: EditorPane) -> String {
-        guard let url = pane.url else { return pane.title }
+        guard let url = pane.url else { return pane.suggestedFileName }
         let name = url.deletingPathExtension().lastPathComponent + " copy"
         return url.pathExtension.isEmpty ? name : "\(name).\(url.pathExtension)"
     }

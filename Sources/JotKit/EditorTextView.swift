@@ -126,13 +126,24 @@ final class EditorTextView: NSTextView {
                     .replacingOccurrences(of: "\r", with: "\n")
     }
 
+    /// Pasted text goes in exactly as it is, line endings aside. Pairing
+    /// brackets and typing over closers are for the keyboard.
     override func paste(_ sender: Any?) {
-        let board = NSPasteboard.general
-        if let plain = board.string(forType: .string) {
-            insertText(normalizedNewlines(plain), replacementRange: selectedRange())
+        guard let plain = NSPasteboard.general.string(forType: .string) else {
+            super.pasteAsPlainText(sender)
             return
         }
-        super.pasteAsPlainText(sender)
+        insertLiterally(plain)
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) { paste(sender) }
+    override func pasteAsRichText(_ sender: Any?) { paste(sender) }
+
+    /// One undo step, apart from any typing on either side of it.
+    func insertLiterally(_ text: String) {
+        breakUndoCoalescing()
+        super.insertText(normalizedNewlines(text), replacementRange: selectedRange())
+        breakUndoCoalescing()
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -369,6 +380,21 @@ final class EditorTextView: NSTextView {
 
     // MARK: - Direction
 
+    // The system's own paragraph commands, wherever they are invoked from: the
+    // menu, the context menu, or Control-Command-arrow.
+
+    override func makeBaseWritingDirectionNatural(_ sender: Any?) {
+        pane?.setParagraphDirection(nil)
+    }
+
+    override func makeBaseWritingDirectionLeftToRight(_ sender: Any?) {
+        pane?.setParagraphDirection(.ltr)
+    }
+
+    override func makeBaseWritingDirectionRightToLeft(_ sender: Any?) {
+        pane?.setParagraphDirection(.rtl)
+    }
+
     /// Inserts an explicit bidi control character at the caret.
     @objc func insertBidiControl(_ sender: Any?) {
         guard let item = sender as? NSMenuItem,
@@ -379,6 +405,18 @@ final class EditorTextView: NSTextView {
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(toggleComment(_:)) {
             return lineCommentPrefix != nil
+        }
+        let paragraphCommands: [Selector: TextDirection?] = [
+            #selector(makeBaseWritingDirectionNatural(_:)): TextDirection?.none,
+            #selector(makeBaseWritingDirectionLeftToRight(_:)): .ltr,
+            #selector(makeBaseWritingDirectionRightToLeft(_:)): .rtl
+        ]
+        if let action = menuItem.action, let direction = paragraphCommands[action], let pane {
+            // With one direction forced on the document there is nothing for a
+            // paragraph to decide.
+            let applies = pane.directionMode == .auto
+            menuItem.state = applies && pane.paragraphDirection == direction ? .on : .off
+            return applies
         }
         return super.validateMenuItem(menuItem)
     }
