@@ -30,8 +30,12 @@ final class DraftStore {
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
     }
 
-    init(directory: URL) {
+    private let defaults: UserDefaults
+    private static let retiredKey = "retiredDrafts"
+
+    init(directory: URL, defaults: UserDefaults = .standard) {
         self.directory = directory
+        self.defaults = defaults
     }
 
     static var defaultDirectory: URL {
@@ -53,7 +57,11 @@ final class DraftStore {
 
     // MARK: - Reading and writing
 
-    func write(_ draft: Draft) throws {
+    /// Throws only if the text did not reach the disk. Returns false if the text
+    /// did but its metadata did not: the words are safe, and what would be lost
+    /// is the language and direction they were shown in.
+    @discardableResult
+    func write(_ draft: Draft) throws -> Bool {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         try draft.text.write(to: textURL(for: draft.id), atomically: true, encoding: .utf8)
         let metadata: [String: Any] = [
@@ -61,13 +69,44 @@ final class DraftStore {
             "direction": draft.direction,
             "createdAt": draft.createdAt
         ]
-        let data = try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys])
-        try data.write(to: metadataURL(for: draft.id), options: .atomic)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys])
+            try data.write(to: metadataURL(for: draft.id), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 
+    /// A draft that cannot be removed is remembered as retired, so that text the
+    /// user has saved or thrown away does not come back on the next launch.
     func remove(id: UUID) {
-        try? fileManager.removeItem(at: textURL(for: id))
         try? fileManager.removeItem(at: metadataURL(for: id))
+        var retired = retiredIDs
+        if deleteText(of: id) {
+            guard retired.remove(id.uuidString) != nil else { return }
+        } else {
+            retired.insert(id.uuidString)
+        }
+        retiredIDs = retired
+    }
+
+    private var retiredIDs: Set<String> {
+        get { Set(defaults.stringArray(forKey: Self.retiredKey) ?? []) }
+        set {
+            defaults.set(newValue.isEmpty ? nil : newValue.sorted(), forKey: Self.retiredKey)
+        }
+    }
+
+    private func deleteText(of id: UUID) -> Bool {
+        do {
+            try fileManager.removeItem(at: textURL(for: id))
+            return true
+        } catch CocoaError.fileNoSuchFile {
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Puts a discarded document in the Trash as a plain `.txt` named after its
@@ -107,9 +146,14 @@ final class DraftStore {
     func loadAll() -> [Draft] {
         let entries = (try? fileManager.contentsOfDirectory(at: directory,
                                                             includingPropertiesForKeys: nil)) ?? []
+        // Another go at whatever could not be removed before.
+        let retired = retiredIDs
+        retired.compactMap(UUID.init(uuidString:)).forEach(remove)
+
         var drafts: [Draft] = []
         for url in entries where url.pathExtension == "txt" {
             guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                  !retired.contains(id.uuidString),
                   let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             // An empty draft holds nothing worth restoring; sweep up the
             // leftovers rather than reopening a blank tab for each one.
@@ -125,6 +169,8 @@ final class DraftStore {
                                 direction: metadata["direction"] as? Int ?? DirectionMode.auto.rawValue,
                                 createdAt: metadata["createdAt"] as? TimeInterval ?? 0))
         }
-        return drafts.sorted { $0.createdAt < $1.createdAt }
+        return drafts.sorted {
+            ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
+        }
     }
 }

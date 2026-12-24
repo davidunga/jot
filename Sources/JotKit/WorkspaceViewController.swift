@@ -70,6 +70,10 @@ final class WorkspaceViewController: NSViewController,
     private let resizeBorder = WindowResizeBorder()
     private(set) var theme: Theme = .dark
 
+    var dialogs = Dialogs()
+    /// Injectable for the same reason `EditorPane`'s is.
+    var draftStore: DraftStore = .shared
+
     var currentPane: EditorPane? {
         panes.indices.contains(selectedIndex) ? panes[selectedIndex] : nil
     }
@@ -191,6 +195,7 @@ final class WorkspaceViewController: NSViewController,
     func newTab(_ sender: Any?) -> EditorPane {
         let pane = EditorPane(theme: theme)
         pane.delegate = self
+        pane.draftStore = draftStore
         pane.translatesAutoresizingMaskIntoConstraints = false
         panes.append(pane)
         select(index: panes.count - 1)
@@ -199,9 +204,12 @@ final class WorkspaceViewController: NSViewController,
     }
 
     func open(url: URL) {
-        // Re-select rather than duplicate an already open file.
-        if let existing = panes.firstIndex(where: { $0.url?.standardizedFileURL == url.standardizedFileURL }) {
-            select(index: existing)
+        // Go to an already open file, in whichever window has it, rather than
+        // opening a second copy to compete with it.
+        if let existing = OpenDocuments.shared.pane(showing: url),
+           let workspace = existing.delegate as? WorkspaceViewController {
+            if !TextFile.isSameFile(existing.url!, url) { existing.fileDidMove(to: url) }
+            workspace.reveal(existing)
             return
         }
 
@@ -220,6 +228,15 @@ final class WorkspaceViewController: NSViewController,
             if target.url == nil, panes.count > 1 { forceClose(pane: target) }
         }
         refreshChrome()
+    }
+
+    private func reveal(_ pane: EditorPane) {
+        guard let index = panes.firstIndex(of: pane) else { return }
+        if let window = view.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        select(index: index)
     }
 
     func select(index: Int) {
@@ -241,7 +258,7 @@ final class WorkspaceViewController: NSViewController,
     /// for the first window the app puts on screen — and only that one, so a
     /// second window does not open a duplicate set.
     func restoreDrafts() {
-        let drafts = DraftStore.shared.loadAll()
+        let drafts = draftStore.loadAll()
         guard !drafts.isEmpty else { return }
         for draft in drafts {
             // A new window arrives holding one empty untitled tab; the first
@@ -257,7 +274,7 @@ final class WorkspaceViewController: NSViewController,
         let pane = panes[index]
         // A file document with autosave on is written here rather than
         // prompting about changes that were a second away from being saved.
-        pane.flushAutosave()
+        pane.flushAutosave(quietly: true)
         // An untitled document goes to the Trash, where it can be recovered, so
         // there is nothing to ask. The prompt is left for text that closing
         // would really lose: a file edited with autosave off or failing, or a
@@ -267,26 +284,24 @@ final class WorkspaceViewController: NSViewController,
             return
         }
 
-        let alert = NSAlert()
-        alert.messageText = "Save changes to “\(pane.title)” before closing?"
-        alert.informativeText = "Your changes will be lost if you don’t save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Don’t Save")
-        alert.addButton(withTitle: "Cancel")
-        guard let window = view.window else { return }
-
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self else { return }
-            switch response {
-            case .alertFirstButtonReturn:
-                if self.save(pane: pane, forcingPanel: pane.url == nil) {
-                    self.forceClose(pane: pane)
-                }
-            case .alertSecondButtonReturn:
-                self.forceClose(pane: pane)
-            default:
-                break
-            }
+        select(index: index)
+        let isDraft = pane.url == nil
+        let prompt = Prompt(
+            title: isDraft ? "“\(pane.title)” could not be moved to the Trash."
+                : "Save changes to “\(pane.title)” before closing?",
+            detail: [pane.lastFailure?.localizedDescription,
+                     "Your changes will be lost if you don’t save them."]
+                .compactMap { $0 }.joined(separator: "\n\n"),
+            buttons: [(.save, isDraft ? "Save As…" : "Save"),
+                      (.cancel, "Cancel"),
+                      (.discard, "Don’t Save")])
+        switch dialogs.ask(prompt, view.window) {
+        case .save:
+            if save(pane: pane, forcingPanel: isDraft) { forceClose(pane: pane) }
+        case .discard:
+            forceClose(pane: pane)
+        default:
+            break
         }
     }
 
@@ -295,7 +310,7 @@ final class WorkspaceViewController: NSViewController,
         // Closing a tab is a deliberate discard, unlike closing the window or
         // quitting — so the draft mirror goes with it. Text worth keeping has
         // been saved or moved to the Trash by now, unless the user declined.
-        pane.discardDraft()
+        pane.abandon()
         pane.removeFromSuperview()
         panes.remove(at: index)
         if panes.isEmpty {
@@ -306,16 +321,62 @@ final class WorkspaceViewController: NSViewController,
         refreshChrome()
     }
 
-    /// Writes every pending autosave immediately.
-    func flushPendingWrites() {
-        panes.forEach { $0.flushAutosave() }
+    /// Writes out everything pending in these windows and asks about whatever
+    /// could not be written, one document at a time. Returns false if any of
+    /// them should stay open.
+    ///
+    /// Nothing is discarded until every question is answered, so cancelling at
+    /// the last one still keeps the first.
+    static func prepareToClose(_ workspaces: [WorkspaceViewController]) -> Bool {
+        for pane in workspaces.flatMap(\.panes) { pane.flushAutosave(quietly: true) }
+
+        var discarded: [EditorPane] = []
+        for workspace in workspaces {
+            for pane in workspace.panes {
+                asking: while pane.isAtRisk {
+                    switch workspace.askAboutClosing(pane) {
+                    case .save:
+                        guard workspace.save(pane: pane, forcingPanel: pane.url == nil) else { return false }
+                    case .retry:
+                        pane.flushAutosave(quietly: true)
+                    case .discard:
+                        discarded.append(pane)
+                        break asking
+                    default:
+                        return false
+                    }
+                }
+            }
+        }
+        discarded.forEach { $0.abandon() }
+        return true
     }
 
-    /// True when closing now would actually lose something. Untitled documents
-    /// are mirrored into the draft store and come back on the next launch, so
-    /// they do not count; a file edited with autosave off does.
-    func hasUnpreservedWork() -> Bool {
-        panes.contains { $0.isDirty && $0.url != nil }
+    private func askAboutClosing(_ pane: EditorPane) -> Prompt.Choice {
+        reveal(pane)
+        let failure = pane.lastFailure?.localizedDescription
+        if pane.url == nil {
+            return dialogs.ask(Prompt(
+                title: "“\(pane.title)” could not be backed up.",
+                detail: [failure, "Closing now would lose text that has never been saved."]
+                    .compactMap { $0 }.joined(separator: "\n\n"),
+                buttons: [(.save, "Save As…"), (.cancel, "Cancel"),
+                          (.retry, "Try Again"), (.discard, "Discard")]), view.window)
+        }
+        return dialogs.ask(Prompt(
+            title: "Save changes to “\(pane.title)” before closing?",
+            detail: [failure, "Your changes will be lost if you don’t save them."]
+                .compactMap { $0 }.joined(separator: "\n\n"),
+            buttons: [(.save, "Save"), (.cancel, "Cancel"), (.discard, "Don’t Save")]), view.window)
+    }
+
+    /// The window is gone. A last quiet flush covers one closed without being
+    /// asked; documents the user chose to discard are past writing by now.
+    func windowDidClose() {
+        for pane in panes {
+            pane.flushAutosave(quietly: true)
+            pane.retire()
+        }
     }
 
     private func refreshChrome() {
@@ -337,38 +398,98 @@ final class WorkspaceViewController: NSViewController,
 
     @discardableResult
     func save(pane: EditorPane, forcingPanel: Bool) -> Bool {
-        var destination = pane.url
-        if forcingPanel || destination == nil {
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = pane.title
-            panel.canCreateDirectories = true
-            guard panel.runModal() == .OK, let chosen = panel.url else { return false }
+        var destination: URL?
+        if forcingPanel || pane.url == nil {
+            guard let chosen = dialogs.destination(pane.title) else { return false }
             destination = chosen
         }
-        do {
-            try pane.save(to: destination)
-            if let saved = pane.url {
+        var consent: SaveConsent = []
+        while true {
+            do {
+                let saved = try pane.save(to: destination, consent: consent)
                 NSDocumentController.shared.noteNewRecentDocumentURL(saved)
+                refreshChrome()
+                return true
+            } catch let problem as SaveProblem {
+                switch dialogs.ask(prompt(for: problem, saving: pane), view.window) {
+                case .saveCopy:
+                    guard let chosen = dialogs.destination(copyName(for: pane)) else { return false }
+                    destination = chosen
+                    if problem == .notEncodable { consent.insert(.utf8) }
+                case .convert:
+                    consent.insert(problem == .notEncodable ? .utf8 : .inexact)
+                case .recreate:
+                    consent.insert(.replaceOnDisk)
+                case .overwrite:
+                    guard confirm("Replace the version on disk?",
+                                  "The changes made outside this tab will be lost.",
+                                  .overwrite, "Replace") else { return false }
+                    consent.insert(.replaceOnDisk)
+                case .reload:
+                    guard confirm("Discard your edits and reload?",
+                                  "The text in this tab will be replaced by the version on disk.",
+                                  .reload, "Reload") else { return false }
+                    return reload(pane)
+                default:
+                    return false
+                }
+            } catch {
+                presentError(error, title: "Could not save “\(pane.title)”")
+                return false
             }
-            refreshChrome()
+        }
+    }
+
+    private func confirm(_ title: String, _ detail: String,
+                         _ choice: Prompt.Choice, _ button: String) -> Bool {
+        dialogs.ask(Prompt(title: title, detail: detail,
+                           buttons: [(.cancel, "Cancel"), (choice, button)]), view.window) == choice
+    }
+
+    private func reload(_ pane: EditorPane) -> Bool {
+        guard let url = pane.url else { return false }
+        do {
+            try pane.loadDocument(from: url)
             return true
         } catch {
-            presentError(error, title: "Could not save “\(pane.title)”")
+            presentError(error, title: "Could not reload “\(pane.title)”")
             return false
         }
     }
 
-    private func presentError(_ error: Error, title: String) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = error.localizedDescription
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
-        if let window = view.window {
-            alert.beginSheetModal(for: window, completionHandler: nil)
-        } else {
-            alert.runModal()
+    private func prompt(for problem: SaveProblem, saving pane: EditorPane) -> Prompt {
+        let detail = problem.localizedDescription
+        let copy = (choice: Prompt.Choice.saveCopy, title: "Save a Copy…")
+        let cancel = (choice: Prompt.Choice.cancel, title: "Cancel")
+        switch problem {
+        case .changedOnDisk:
+            return Prompt(title: "“\(pane.title)” has changed on disk.", detail: detail,
+                          buttons: [copy, cancel, (.reload, "Reload…"), (.overwrite, "Replace…")])
+        case .missing:
+            return Prompt(title: "“\(pane.title)” is no longer there.", detail: detail,
+                          buttons: [copy, cancel, (.recreate, "Put It Back")])
+        case .notEncodable:
+            return Prompt(title: "“\(pane.title)” cannot be saved in its current encoding.",
+                          detail: detail + " A copy will be saved as UTF-8.",
+                          buttons: [copy, cancel, (.convert, "Convert to UTF-8")])
+        case .inexact:
+            return Prompt(title: "Convert “\(pane.title)”?", detail: detail,
+                          buttons: [copy, cancel, (.convert, "Convert")])
+        case .openElsewhere:
+            return Prompt(title: "That file is open in another tab.",
+                          detail: "Close it there first, or save under another name.",
+                          buttons: [(.saveCopy, "Choose Another Name…"), cancel])
         }
+    }
+
+    private func copyName(for pane: EditorPane) -> String {
+        guard let url = pane.url else { return pane.title }
+        let name = url.deletingPathExtension().lastPathComponent + " copy"
+        return url.pathExtension.isEmpty ? name : "\(name).\(url.pathExtension)"
+    }
+
+    private func presentError(_ error: Error, title: String) {
+        dialogs.notify(title, error.localizedDescription, view.window)
     }
 
     // MARK: - Menu actions
@@ -566,6 +687,12 @@ final class WorkspaceViewController: NSViewController,
     }
 
     func editorPane(_ pane: EditorPane, autosaveDidFail error: Error) {
-        presentError(error, title: "Could not autosave “\(pane.title)”")
+        guard pane.url == nil else {
+            presentError(error, title: "Could not autosave “\(pane.title)”")
+            return
+        }
+        dialogs.notify("Could not back up “\(pane.title)”",
+                       "\(error.localizedDescription)\n\nYour text is still in this window. "
+                       + "Save it to a file to keep it safe.", view.window)
     }
 }

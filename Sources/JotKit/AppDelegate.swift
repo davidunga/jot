@@ -43,16 +43,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Autosave writes the files, the draft store keeps the untitled tabs;
         // what is left after that is genuinely at risk.
-        windowControllers.forEach { $0.workspace.flushPendingWrites() }
-        let unsaved = windowControllers.contains { $0.workspace.hasUnpreservedWork() }
-        guard unsaved else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "You have unsaved changes."
-        alert.informativeText = "Quitting now will discard them."
-        alert.addButton(withTitle: "Discard and Quit")
-        alert.addButton(withTitle: "Cancel")
-        alert.alertStyle = .warning
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        WorkspaceViewController.prepareToClose(windowControllers.map(\.workspace))
+            ? .terminateNow : .terminateCancel
     }
 
     public func application(_ application: NSApplication, open urls: [URL]) {

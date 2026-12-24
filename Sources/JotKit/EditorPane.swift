@@ -1,25 +1,15 @@
 import AppKit
+import CryptoKit
 
-enum LineEnding: String {
-    case lf
-    case crlf
-    case cr
-
-    var literal: String {
-        switch self {
-        case .lf: return "\n"
-        case .crlf: return "\r\n"
-        case .cr: return "\r"
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .lf: return "LF"
-        case .crlf: return "CRLF"
-        case .cr: return "CR"
-        }
-    }
+/// What the user has agreed to when a save would otherwise be refused.
+struct SaveConsent: OptionSet {
+    let rawValue: Int
+    /// Replace whatever the document's file holds now, or put it back.
+    static let replaceOnDisk = SaveConsent(rawValue: 1)
+    /// Write a file that cannot be reproduced exactly.
+    static let inexact = SaveConsent(rawValue: 2)
+    /// Change the encoding to UTF-8.
+    static let utf8 = SaveConsent(rawValue: 4)
 }
 
 protocol EditorPaneDelegate: AnyObject {
@@ -44,8 +34,14 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
 
     private(set) var url: URL?
     private(set) var isDirty = false
-    private(set) var lineEnding: LineEnding = .lf
-    private(set) var encoding: String.Encoding = .utf8
+    private(set) var endings = LineEndings()
+    private(set) var format = TextFormat()
+
+    /// What the file held when it was last read or written here. A save goes
+    /// ahead only while it still does.
+    private var diskRevision: SHA256.Digest?
+    private(set) var fileIdentity: TextFile.Identity?
+    private var isExact = true
 
     /// Where untitled work is mirrored. Injectable so tests can point a pane at
     /// a scratch directory instead of the user's Application Support folder.
@@ -78,15 +74,28 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     private var autosaveDeadline: Date?
     private var autosaveFailureReported = false
 
-    private var draftID: UUID?
+    /// Why the last automatic write failed, until one succeeds.
+    private(set) var lastFailure: Error?
+    /// Set once the document is closed: nothing is written from then on, so a
+    /// late flush cannot bring back what the user has thrown away.
+    private(set) var isRetired = false
+
+    /// Settled before the first write is attempted, so that retries after a
+    /// failure land on the same file.
+    private var draftID = UUID()
+    private var draftMayExist = false
     private var draftCreatedAt = Date().timeIntervalSince1970
+    /// The text now in the editor has not reached the draft store. An earlier
+    /// version of it being there does not count.
     private var draftNeedsWrite = false
+    private var draftMetadataNeedsWrite = false
 
     var language: Language {
         didSet {
             highlighter.language = language
             applyLanguageRules()
             highlightVisible()
+            draftMetadataDidChange()
             delegate?.editorPaneDidChangeState(self)
         }
     }
@@ -95,6 +104,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         didSet {
             resolveDirection(rescanDocument: true)
             highlightVisible()
+            draftMetadataDidChange()
             delegate?.editorPaneDidChangeState(self)
         }
     }
@@ -443,43 +453,28 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     // MARK: - Document I/O
 
     func loadDocument(from url: URL) throws {
-        var usedEncoding = String.Encoding.utf8
-        let contents: String
-        do {
-            contents = try String(contentsOf: url, usedEncoding: &usedEncoding)
-        } catch {
-            let data = try Data(contentsOf: url)
-            if let decoded = String(data: data, encoding: .utf8) {
-                contents = decoded
-                usedEncoding = .utf8
-            } else if let decoded = String(data: data, encoding: .isoLatin1) {
-                contents = decoded
-                usedEncoding = .isoLatin1
-            } else {
-                throw error
-            }
-        }
+        let contents = try TextFile.read(url)
+        endings = contents.endings
+        format = contents.format
+        diskRevision = contents.revision
+        isExact = contents.isExact
+        fileIdentity = TextFile.Identity(of: url)
 
-        if contents.contains("\r\n") {
-            lineEnding = .crlf
-        } else if contents.contains("\r") {
-            lineEnding = .cr
-        } else {
-            lineEnding = .lf
-        }
-        encoding = usedEncoding
-
-        let normalized = lineEnding == .lf
-            ? contents
-            : contents.replacingOccurrences(of: "\r\n", with: "\n")
-                      .replacingOccurrences(of: "\r", with: "\n")
-
-        setContents(normalized)
+        setContents(contents.text)
         self.url = url
+        OpenDocuments.shared.add(self)
         discardDraft()
         markClean()
-        language = Languages.detect(url: url, contents: normalized)
+        language = Languages.detect(url: url, contents: contents.text)
         textView.undoManager?.removeAllActions()
+        delegate?.editorPaneDidChangeState(self)
+    }
+
+    /// Follows the file to where it has been moved. The revision check still
+    /// stands between this document and whatever is there now.
+    func fileDidMove(to url: URL) {
+        self.url = url
+        autosaveFailureReported = false
         delegate?.editorPaneDidChangeState(self)
     }
 
@@ -489,12 +484,14 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     func restore(draft: DraftStore.Draft) {
         setContents(draft.text)
         draftID = draft.id
+        draftMayExist = true
         draftCreatedAt = draft.createdAt
-        draftNeedsWrite = false
         savedContents = ""
         updateDirtyState()
         language = Languages.named(draft.languageID) ?? Languages.plain
         directionMode = DirectionMode(rawValue: draft.direction) ?? .auto
+        draftNeedsWrite = false
+        draftMetadataNeedsWrite = false
         textView.undoManager?.removeAllActions()
         delegate?.editorPaneDidChangeState(self)
     }
@@ -518,17 +515,38 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         gutter.needsDisplay = true
     }
 
+    /// Writes the document to its own file, or to `target`. Throws a
+    /// `SaveProblem`, with nothing written, where going ahead needs a decision.
     @discardableResult
-    func save(to target: URL? = nil) throws -> URL {
+    func save(to target: URL? = nil, consent: SaveConsent = []) throws -> URL {
         guard let destination = target ?? url else {
             throw CocoaError(.fileNoSuchFile)
         }
-        var text = storage.string
-        if lineEnding != .lf {
-            text = text.replacingOccurrences(of: "\n", with: lineEnding.literal)
+        let isOwnFile = url.map { TextFile.isSameFile($0, destination) } ?? false
+        if !isOwnFile, OpenDocuments.shared.pane(showing: destination, excluding: self) != nil {
+            throw SaveProblem.openElsewhere
         }
-        try text.write(to: destination, atomically: true, encoding: encoding)
+        let newFormat = consent.contains(.utf8) ? TextFormat() : format
+        if isOwnFile, !isExact, consent.isDisjoint(with: [.inexact, .utf8]) {
+            throw SaveProblem.inexact
+        }
+
+        let newEndings = endings.realigned(from: savedContents as String, to: storage.string)
+        guard let data = newFormat.encode(newEndings.apply(to: storage.string)) else {
+            throw SaveProblem.notEncodable
+        }
+        let checksDisk = isOwnFile && !consent.contains(.replaceOnDisk)
+        let file = TextFile.canonical(destination)
+        try TextFile.write(data, format: newFormat, to: file,
+                           expecting: checksDisk ? diskRevision : nil)
+
         url = destination
+        endings = newEndings
+        format = newFormat
+        diskRevision = SHA256.hash(data: data)
+        fileIdentity = TextFile.Identity(of: file)
+        isExact = true
+        OpenDocuments.shared.add(self)
         markClean()
         // The document lives somewhere real now, so the draft mirror is dead
         // weight — and would otherwise reappear as a duplicate untitled tab.
@@ -549,6 +567,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         // mutable backing string, which would then track every later edit.
         savedContents = NSString(string: storage.string)
         isDirty = false
+        lastFailure = nil
         autosaveFailureReported = false
     }
 
@@ -584,12 +603,13 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// Writes anything outstanding right now: the file itself for a saved
     /// document, the draft mirror for an untitled one. Called when waiting for
     /// the timer is no longer an option — the window is closing, the app is
-    /// quitting or going to the background.
-    func flushAutosave() {
-        autosave(force: true)
+    /// quitting or going to the background. `quietly` is for callers that go on
+    /// to deal with a failure themselves.
+    func flushAutosave(quietly: Bool = false) {
+        autosave(force: true, quietly: quietly)
     }
 
-    private func autosave(force: Bool = false) {
+    private func autosave(force: Bool = false, quietly: Bool = false) {
         autosaveTimer?.invalidate()
         autosaveTimer = nil
         autosaveDeadline = nil
@@ -598,22 +618,46 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         // the document yet, so the timer lets it be: committing it fires
         // another change, which schedules the write again. A forced flush has
         // no later chance, and half-composed text beats none.
-        guard force || !textView.hasMarkedText() else { return }
-
-        guard url != nil else {
-            writeDraft()
-            return
-        }
-        guard isDirty, Settings.shared.autosaves else { return }
+        guard !isRetired, force || !textView.hasMarkedText() else { return }
         do {
-            try save()
+            if url == nil {
+                try writeDraft()
+            } else {
+                guard isDirty, Settings.shared.autosaves else { return }
+                try save()
+            }
+            lastFailure = nil
+            autosaveFailureReported = false
         } catch {
+            lastFailure = error
             // Once per failing document: a file on a volume that has gone away
             // would otherwise raise a sheet every couple of seconds.
             guard !autosaveFailureReported else { return }
             autosaveFailureReported = true
-            delegate?.editorPane(self, autosaveDidFail: error)
+            if !quietly { delegate?.editorPane(self, autosaveDidFail: error) }
         }
+    }
+
+    /// True when closing now would lose something: an edited file that has not
+    /// been written, or an untitled document whose current text is not in the
+    /// draft store.
+    var isAtRisk: Bool {
+        guard !isRetired else { return false }
+        return url == nil ? draftNeedsWrite && storage.length > 0 : isDirty
+    }
+
+    /// Ends the document's life on screen. Nothing is written after this.
+    func retire() {
+        isRetired = true
+        autosaveTimer?.invalidate()
+        autosaveTimer = nil
+        OpenDocuments.shared.remove(self)
+    }
+
+    /// Closes the document without its unsaved changes, on the user's say-so.
+    func abandon() {
+        retire()
+        if url == nil { discardDraft() }
     }
 
     // MARK: - Drafts
@@ -621,36 +665,38 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// Mirrors an untitled document into the draft store. This happens whatever
     /// the autosave preference says: the preference governs writing to the
     /// user's own files, not keeping their scratch buffers alive.
-    private func writeDraft() {
-        guard url == nil else { return }
+    private func writeDraft() throws {
         let text = storage.string
         guard !text.isEmpty else {
             discardDraft()
             return
         }
-        guard draftNeedsWrite else { return }
+        guard draftNeedsWrite || draftMetadataNeedsWrite else { return }
 
-        let id = draftID ?? UUID()
-        do {
-            try draftStore.write(DraftStore.Draft(id: id,
-                                                  text: text,
-                                                  languageID: language.id,
-                                                  direction: directionMode.rawValue,
-                                                  createdAt: draftCreatedAt))
-            draftID = id
-            draftNeedsWrite = false
-        } catch {
-            // There is nothing useful to say to the user about a scratch
-            // buffer's mirror; the next edit tries again.
-        }
+        draftMayExist = true
+        let wroteMetadata = try draftStore.write(DraftStore.Draft(id: draftID,
+                                                                  text: text,
+                                                                  languageID: language.id,
+                                                                  direction: directionMode.rawValue,
+                                                                  createdAt: draftCreatedAt))
+        draftNeedsWrite = false
+        draftMetadataNeedsWrite = !wroteMetadata
+    }
+
+    private func draftMetadataDidChange() {
+        guard url == nil, storage.length > 0 else { return }
+        draftMetadataNeedsWrite = true
+        scheduleAutosave()
     }
 
     /// Drops the mirror — the document is either saved somewhere real now, or
     /// the user has thrown it away.
     func discardDraft() {
-        if let draftID { draftStore.remove(id: draftID) }
-        draftID = nil
+        if draftMayExist { draftStore.remove(id: draftID) }
+        draftID = UUID()
+        draftMayExist = false
         draftNeedsWrite = false
+        draftMetadataNeedsWrite = false
     }
 
     /// Whether closing this document puts it in the Trash: it has never been
@@ -669,6 +715,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
             do {
                 try draftStore.trash(text: storage.string, id: draftID)
             } catch {
+                lastFailure = error
                 return false
             }
         }

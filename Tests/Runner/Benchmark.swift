@@ -188,4 +188,50 @@ func runBenchmark() {
     print(String(format: "  cold jump to end of file:            %7.2f ms", coldMS))
 
     benchmarkInjection()
+    benchmarkEditing()
+}
+
+/// What a large document costs while it is being worked on: opening it, typing
+/// in the middle of it, and saving it.
+private func benchmarkEditing() {
+    print("\nBenchmark — editing large documents")
+    let mixed = "let value = compute(1)  // note\n// שלום עולם, a comment\n"
+    func repeated(_ text: String, units: Int) -> String {
+        String(repeating: text, count: units / (text as NSString).length)
+    }
+    let documents = [
+        ("mixed scripts, 1.9M units", repeated(mixed, units: 1_900_000)),
+        ("mixed scripts, 2.1M units", repeated(mixed, units: 2_100_000)),
+        ("mixed scripts, 8M units", repeated(mixed, units: 8_000_000)),
+        ("one 200K-unit line", repeated("lorem ipsum שלום dolor ", units: 200_000))
+    ]
+    for (name, source) in documents {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jot-bench-\(UUID().uuidString).swift")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try? source.write(to: file, atomically: true, encoding: .utf8)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let pane = EditorPane(theme: .dark)
+        window.contentView?.addSubview(pane)
+        pane.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
+        pane.layoutSubtreeIfNeeded()
+
+        let open = elapsedMilliseconds { try? pane.loadDocument(from: file) }
+        let middle = (source as NSString).lineRange(for: NSRange(location: source.utf16.count / 2, length: 0))
+        pane.textView.setSelectedRange(NSRange(location: middle.location, length: 0))
+        pane.textView.scrollRangeToVisible(middle)
+        var keys: [Double] = []
+        for _ in 0..<20 {
+            keys.append(elapsedMilliseconds {
+                pane.textView.insertText("x", replacementRange: pane.textView.selectedRange())
+            })
+        }
+        keys.sort()
+        let save = elapsedMilliseconds { _ = try? pane.save() }
+        print(String(format: "  %@ open %7.1f ms   key %6.2f ms median, %6.2f worst   save %6.1f ms",
+                     name.padding(toLength: 28, withPad: " ", startingAt: 0), open, keys[10], keys[19], save))
+    }
 }
