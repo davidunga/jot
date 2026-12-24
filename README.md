@@ -1,14 +1,17 @@
 <h1 align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
-    <img src="docs/icon.png" width="96" alt="Jot icon">
+    <img src="docs/icon.png" width="96" alt="Edt icon">
   </picture><br>
-  Jot<br>
+  Edt<br>
 </h1>
 
 <h3 align="center">
 A no-nonsense text|code editor for macOS.
 </h3>
+
+Edt is a native macOS text editor for plain text, code and Markdown, with
+per-paragraph writing direction.
 
 <p align="left">
   - No plugins<br>
@@ -17,7 +20,7 @@ A no-nonsense text|code editor for macOS.
 </p>
 <br>
 <p align="center">
-  <img src="docs/screenshot-both.png" alt="screenshots">
+  <img src="docs/screenshot-both.png" alt="Edt in dark and light, showing Swift code and right-to-left Hebrew">
 </p>
 
 ## Install
@@ -27,8 +30,8 @@ A no-nonsense text|code editor for macOS.
 Or build from source:
 
 ```sh
-make            # builds Jot.app
-open Jot.app
+make            # builds Edt.app
+open Edt.app
 ```
 
 Requires macOS 13+ and a Swift 6 toolchain (Xcode *or* just the Command Line
@@ -38,9 +41,15 @@ time.
 ```sh
 make run        # build and launch
 make install    # copy to /Applications
-make test       # 93 tests
+make test
 make bench      # performance numbers
 ```
+
+### Coming from Jot
+
+Edt is Jot under a new name. Quit Jot, install Edt, and your settings and
+unsaved tabs are there. Then move `Jot.app` to the Trash. The two share their
+drafts, so only one can run at a time.
 
 ## License
 

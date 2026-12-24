@@ -76,15 +76,15 @@ enum MenuBuilder {
 
     private static func appMenu() -> NSMenuItem {
         let root = NSMenuItem()
-        let menu = NSMenu(title: "Jot")
+        let menu = NSMenu(title: "Edt")
 
-        menu.addItem(item("About Jot", #selector(AppDelegate.showAbout(_:))))
+        menu.addItem(item("About Edt", #selector(AppDelegate.showAbout(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Hide Jot", #selector(NSApplication.hide(_:)), "h"))
+        menu.addItem(item("Hide Edt", #selector(NSApplication.hide(_:)), "h"))
         menu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
         menu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Quit Jot", #selector(NSApplication.terminate(_:)), "q"))
+        menu.addItem(item("Quit Edt", #selector(NSApplication.terminate(_:)), "q"))
 
         root.submenu = menu
         return root

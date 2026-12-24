@@ -448,7 +448,7 @@ final class EditorTextView: NSTextView {
         // Speech
         #selector(NSTextView.startSpeaking(_:)),
         #selector(NSTextView.stopSpeaking(_:)),
-        // Layout Orientation — Jot resolves direction per paragraph from the
+        // Layout Orientation — Edt resolves direction per paragraph from the
         // text itself, and offers the overrides in the Text menu.
         #selector(NSTextView.changeLayoutOrientation(_:))
     ]

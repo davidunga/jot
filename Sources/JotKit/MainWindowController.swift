@@ -19,12 +19,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.isMovableByWindowBackground = false
         window.minSize = NSSize(width: 480, height: 320)
         window.tabbingMode = .disallowed
+        // Kept from when the app was called Jot, like the bundle identifier and
+        // the draft folder, so that an upgrade finds everything where it was.
         window.setFrameAutosaveName("JotMainWindow")
 
         self.init(window: window)
         window.delegate = self
         window.contentViewController = workspace
-        window.title = "Jot"
+        window.title = "Edt"
         let accessory = NSTitlebarAccessoryViewController()
         accessory.view = workspace.viewMenuButton
         accessory.layoutAttribute = .right

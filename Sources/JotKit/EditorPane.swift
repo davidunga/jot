@@ -200,7 +200,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
                            name: NSView.frameDidChangeNotification, object: textView)
         center.addObserver(self, selector: #selector(settingsChanged),
                            name: .jotSettingsChanged, object: nil)
-        // Switching away from Jot is as good a moment to write as a pause in
+        // Switching away from Edt is as good a moment to write as a pause in
         // typing, and a more likely one to precede the app going away.
         center.addObserver(self, selector: #selector(applicationWillResignActive),
                            name: NSApplication.willResignActiveNotification, object: nil)

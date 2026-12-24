@@ -3,9 +3,9 @@ import Foundation
 /// On-disk home for documents the user has never saved.
 ///
 /// An untitled tab is mirrored here a couple of seconds after each edit, so
-/// quitting Jot — or losing it to a crash — costs nothing: the drafts come back
+/// quitting Edt — or losing it to a crash — costs nothing: the drafts come back
 /// as untitled tabs on the next launch, still marked unsaved. Text and metadata
-/// live in separate files so the text stays a plain, readable `.txt`; if Jot
+/// live in separate files so the text stays a plain, readable `.txt`; if Edt
 /// ever fails to restore a draft the user can still open the folder and find
 /// their words.
 final class DraftStore {
@@ -38,6 +38,8 @@ final class DraftStore {
         self.defaults = defaults
     }
 
+    /// Still under the app's former name: drafts left there by Jot are Edt's to
+    /// restore, and going back to Jot finds them too.
     static var defaultDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)

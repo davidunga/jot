@@ -19,6 +19,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
+        quitIfAlreadyRunning()
         NSApp.mainMenu = MenuBuilder.build()
     }
 
@@ -52,6 +53,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         urls.forEach { workspace.open(url: $0) }
     }
 
+    /// Two copies running at once — most likely this one and a Jot not yet quit
+    /// — would restore the same drafts and then write over each other's.
+    private func quitIfAlreadyRunning() {
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+        func other() -> NSRunningApplication? {
+            NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+                .first { $0 != .current && !$0.isTerminated }
+        }
+        // One that is just on its way out gets a moment to finish.
+        let deadline = Date().addingTimeInterval(2)
+        while other() != nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        while let running = other() {
+            let alert = NSAlert()
+            alert.messageText = "\(running.localizedName ?? "Another copy") is still running."
+            alert.informativeText = "It shares its unsaved documents with Edt. Quit it first, then try again."
+            alert.addButton(withTitle: "Try Again")
+            alert.addButton(withTitle: "Quit Edt")
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertSecondButtonReturn { exit(0) }
+        }
+    }
+
     // MARK: - Windows
 
     @discardableResult
@@ -77,9 +102,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showAbout(_ sender: Any?) {
         let alert = NSAlert()
-        alert.messageText = "Jot"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        alert.messageText = ["Edt", version].compactMap { $0 }.joined(separator: " ")
         alert.informativeText = """
-        A small, fast text editor for macOS.
+        Text editor · unga
 
         Syntax highlighting, tabs, and first-class \
         right-to-left support — per-paragraph direction resolution, \

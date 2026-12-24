@@ -388,7 +388,7 @@ final class WorkspaceViewController: NSViewController,
         statusBar.update(with: currentPane)
 
         if let window = view.window {
-            window.title = currentPane?.title ?? "Jot"
+            window.title = currentPane?.title ?? "Edt"
             window.representedURL = currentPane?.url
             window.isDocumentEdited = currentPane?.isDirty ?? false
         }

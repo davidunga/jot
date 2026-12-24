@@ -3,23 +3,23 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Jot</string>
+	<string>Edt</string>
 	<key>CFBundleDisplayName</key>
-	<string>Jot</string>
+	<string>Edt</string>
 	<key>CFBundleExecutable</key>
-	<string>Jot</string>
+	<string>Edt</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.jot.editor</string>
 	<key>CFBundleIconFile</key>
-	<string>Jot</string>
+	<string>Edt</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.10</string>
+	<string>1.11</string>
 	<key>CFBundleVersion</key>
-	<string>11</string>
+	<string>12</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>

@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "Jot",
+    name: "Edt",
     platforms: [.macOS(.v13)],
     targets: [
         .target(
@@ -10,9 +10,9 @@ let package = Package(
             path: "Sources/JotKit"
         ),
         .executableTarget(
-            name: "Jot",
+            name: "Edt",
             dependencies: ["JotKit"],
-            path: "Sources/Jot"
+            path: "Sources/Edt"
         ),
         // Headless renderer used to eyeball the UI without a display session.
         .executableTarget(

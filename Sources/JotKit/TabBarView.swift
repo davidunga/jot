@@ -54,7 +54,7 @@ final class TabBarView: NSView {
     /// under it.
     private(set) var strip: NSRect = .zero
     private var scrollOffset: CGFloat = 0
-    private let minimumTabWidth: CGFloat = 84
+    private let minimumTabWidth: CGFloat = 120
     private let overflowWidth: CGFloat = 26
     private var hoverIndex: Int?
     private var hoverIsClose = false
