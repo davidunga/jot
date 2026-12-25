@@ -17,10 +17,17 @@ final class OpenDocuments {
 
     func pane(showing url: URL, excluding excluded: EditorPane? = nil) -> EditorPane? {
         let others = panes.allObjects.filter { $0 !== excluded && $0.url != nil }
-        if let match = others.first(where: { TextFile.isSameFile($0.url!, url) }) { return match }
+        let file = TextFile.canonical(url)
+        let identity = TextFile.Identity(of: file)
+        // Documents hold the path of the file itself. If a link is there now,
+        // what it leads to is not theirs.
+        if let match = others.first(where: {
+            $0.url!.path == file.path
+                || identity != nil && TextFile.Identity(of: $0.url!, followingLinks: false) == identity
+        }) { return match }
         // A file renamed while open: its old path leads nowhere, and what it
         // was when last read or written is now at the new one.
-        guard let identity = TextFile.Identity(of: url) else { return nil }
+        guard let identity else { return nil }
         return others.first {
             $0.fileIdentity == identity && TextFile.Identity(of: $0.url!) == nil
         }

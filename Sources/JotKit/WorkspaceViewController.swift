@@ -27,6 +27,11 @@ private final class WorkspaceView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onAppearanceChange?() }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
@@ -69,6 +74,8 @@ final class WorkspaceViewController: NSViewController,
     private let scrollFade = ScrollFadeView()
     private let resizeBorder = WindowResizeBorder()
     private(set) var theme: Theme = .dark
+    private var hasAppliedTheme = false
+    private var isRefreshingTheme = false
 
     var dialogs = Dialogs()
     /// Injectable for the same reason `EditorPane`'s is.
@@ -177,15 +184,34 @@ final class WorkspaceViewController: NSViewController,
     }
 
     private func refreshTheme() {
-        theme = Settings.shared.theme(for: view.effectiveAppearance)
-        view.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        // Changing the appearance reports back here before it returns.
+        guard !isRefreshingTheme else { return }
+        isRefreshingTheme = true
+        defer { isRefreshingTheme = false }
+
+        // The override goes first: with it in place, the appearance to follow
+        // would be the one set here last time.
+        let appearance: NSAppearance?
+        switch Settings.shared.themePreference {
+        case .system: appearance = nil
+        case .light: appearance = NSAppearance(named: .aqua)
+        case .dark: appearance = NSAppearance(named: .darkAqua)
+        }
+        // The titlebar and its menu belong to the window, not to the view.
+        view.window?.appearance = appearance
+        view.appearance = appearance
+
+        let resolved = Settings.shared.theme(for: view.effectiveAppearance)
+        view.window?.backgroundColor = resolved.chrome
+        guard !hasAppliedTheme || resolved.isDark != theme.isDark else { return }
+        hasAppliedTheme = true
+        theme = resolved
         tabBar.theme = theme
         statusBar.theme = theme
         viewMenuButton.theme = theme
         container.fillColor = theme.background
         scrollFade.color = theme.background
         panes.forEach { $0.apply(theme: theme) }
-        view.window?.backgroundColor = theme.chrome
         refreshChrome()
     }
 
@@ -208,26 +234,41 @@ final class WorkspaceViewController: NSViewController,
         // opening a second copy to compete with it.
         if let existing = OpenDocuments.shared.pane(showing: url),
            let workspace = existing.delegate as? WorkspaceViewController {
-            if !TextFile.isSameFile(existing.url!, url) { existing.fileDidMove(to: url) }
+            if !TextFile.isSameFile(existing.url!, url) { existing.fileDidMove(to: TextFile.canonical(url)) }
             workspace.reveal(existing)
             return
         }
 
-        let target: EditorPane
-        if let pane = currentPane, pane.url == nil, !pane.isDirty, pane.storage.length == 0 {
-            target = pane
-        } else {
-            target = newTab(nil)
-        }
-
+        // Read before any tab is touched, so that failing changes nothing.
         do {
-            try target.loadDocument(from: url)
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            let file = try TextFile.resolve(url)
+            let size = TextFile.size(of: file)
+            if size > TextFile.largeSize {
+                let megabytes = ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+                guard agreesToOpen(url, "It is \(megabytes). Opening it may take a while and use a lot of memory.")
+                else { return }
+            }
+            let contents = try TextFile.read(file)
+            if contents.longestLine > TextFile.largeLine {
+                guard agreesToOpen(url, "It has a very long line, which will make typing slow.") else { return }
+            }
+            let target: EditorPane
+            if let pane = currentPane, pane.url == nil, !pane.isDirty, pane.storage.length == 0 {
+                target = pane
+            } else {
+                target = newTab(nil)
+            }
+            target.show(contents, from: file)
+            NSDocumentController.shared.noteNewRecentDocumentURL(file)
         } catch {
             presentError(error, title: "Could not open “\(url.lastPathComponent)”")
-            if target.url == nil, panes.count > 1 { forceClose(pane: target) }
         }
         refreshChrome()
+    }
+
+    private func agreesToOpen(_ url: URL, _ detail: String) -> Bool {
+        dialogs.ask(Prompt(title: "Open “\(url.lastPathComponent)”?", detail: detail,
+                           buttons: [(.cancel, "Cancel"), (.open, "Open")]), view.window) == .open
     }
 
     private func reveal(_ pane: EditorPane) {
@@ -289,7 +330,14 @@ final class WorkspaceViewController: NSViewController,
     func closeTab(at index: Int) {
         guard !closeTabQuietly(at: index) else { return }
         let pane = panes[index]
+        // Shown while it is being asked about, then back to where the user was.
+        let previous = currentPane
         select(index: index)
+        defer {
+            if let previous, previous !== pane, let index = panes.firstIndex(of: previous) {
+                select(index: index)
+            }
+        }
         let isDraft = pane.url == nil
         let prompt = Prompt(
             title: isDraft ? "“\(pane.title)” could not be moved to the Trash."
@@ -312,6 +360,7 @@ final class WorkspaceViewController: NSViewController,
 
     private func forceClose(pane: EditorPane) {
         guard let index = panes.firstIndex(of: pane) else { return }
+        let selected = currentPane
         // Closing a tab is a deliberate discard, unlike closing the window or
         // quitting — so the draft mirror goes with it. Text worth keeping has
         // been saved or moved to the Trash by now, unless the user declined.
@@ -320,6 +369,8 @@ final class WorkspaceViewController: NSViewController,
         panes.remove(at: index)
         if panes.isEmpty {
             newTab(nil)
+        } else if let selected, let kept = panes.firstIndex(of: selected) {
+            selectedIndex = kept
         } else {
             select(index: min(index, panes.count - 1))
         }
@@ -420,9 +471,12 @@ final class WorkspaceViewController: NSViewController,
                 case .saveCopy:
                     guard let chosen = dialogs.destination(copyName(for: pane)) else { return false }
                     destination = chosen
+                    consent.remove(.throughLink)
                     if problem == .notEncodable { consent.insert(.utf8) }
                 case .convert:
                     consent.insert(problem == .notEncodable ? .utf8 : .inexact)
+                case .throughLink:
+                    consent.insert(.throughLink)
                 case .recreate:
                     consent.insert(.replaceOnDisk)
                 case .overwrite:
@@ -483,6 +537,12 @@ final class WorkspaceViewController: NSViewController,
             return Prompt(title: "That file is open in another tab.",
                           detail: "Close it there first, or save under another name.",
                           buttons: [(.saveCopy, "Choose Another Name…"), cancel])
+        case .redirected:
+            return Prompt(title: "“\(pane.title)” is no longer there.", detail: detail,
+                          buttons: [copy, cancel])
+        case .link:
+            return Prompt(title: "What you chose is a link.", detail: detail,
+                          buttons: [(.saveCopy, "Choose Another Name…"), cancel, (.throughLink, "Replace")])
         }
     }
 

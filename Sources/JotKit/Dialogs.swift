@@ -3,11 +3,11 @@ import AppKit
 /// A question about work that might be lost.
 struct Prompt {
     enum Choice {
-        case save, saveCopy, retry, overwrite, recreate, reload, convert, discard, cancel
+        case save, saveCopy, retry, overwrite, throughLink, recreate, reload, convert, discard, open, cancel
 
         var isDestructive: Bool {
             switch self {
-            case .overwrite, .reload, .discard, .convert: return true
+            case .overwrite, .throughLink, .reload, .discard, .convert: return true
             default: return false
             }
         }

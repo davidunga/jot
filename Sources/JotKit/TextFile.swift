@@ -15,6 +15,21 @@ enum LineEnding: UInt8 {
     }
 }
 
+extension String {
+    /// The same text in Swift's own storage. A text view's string otherwise
+    /// makes the crossing one character at a time.
+    var native: String {
+        if utf8.withContiguousStorageIfAvailable({ _ in true }) == true { return self }
+        guard let data = (self as NSString).data(using: String.Encoding.utf8.rawValue) else {
+            // Half a surrogate pair, which only the slow way puts up with.
+            var text = self
+            text.makeContiguousUTF8()
+            return text
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 /// The terminators of a document whose buffer only ever holds `\n`.
 ///
 /// Nearly every file uses one throughout. For the ones that do not, each line's
@@ -63,20 +78,55 @@ struct LineEndings: Equatable {
     /// belong to. Lines that survive the edit keep theirs.
     func realigned(from saved: String, to text: String) -> LineEndings {
         guard let individual else { return self }
-        let old = saved.split(separator: "\n", omittingEmptySubsequences: false)
-        let new = text.split(separator: "\n", omittingEmptySubsequences: false)
-        let matches = LineAlignment(old: old, new: new).matches
+        var (saved, text) = (saved.native, text.native)
+        return saved.withUTF8 { old in
+            text.withUTF8 { new in
+                LineEndings(dominant: dominant, individual: realign(individual, from: old, to: new))
+            }
+        }
+    }
 
-        var result: [LineEnding] = []
-        result.reserveCapacity(new.count - 1)
-        for line in 0..<(new.count - 1) {
-            if let source = matches[line], source < individual.count {
-                result.append(individual[source])
+    /// An edit leaves most of a document as it was, so whole lines that agree
+    /// at the start and the end are passed over as bytes, and only what lies
+    /// between them is matched up line by line.
+    private func realign(_ individual: [LineEnding], from old: UnsafeBufferPointer<UInt8>,
+                         to new: UnsafeBufferPointer<UInt8>) -> [LineEnding] {
+        let shorter = min(old.count, new.count)
+        var (start, head, position) = (0, 0, 0)
+        while position < shorter, old[position] == new[position] {
+            position += 1
+            if old[position - 1] == 0x0A { start = position; head += 1 }
+        }
+        if position == old.count, position == new.count { return individual }
+
+        // The last line has no terminator, so `tail` counts one per newline met,
+        // the one before the first of these lines included.
+        var (end, tail) = (0, 0)
+        position = 0
+        while position < shorter - start, old[old.count - 1 - position] == new[new.count - 1 - position] {
+            position += 1
+            if old[old.count - position] == 0x0A { end = position; tail += 1 }
+        }
+
+        func lines(_ bytes: UnsafeBufferPointer<UInt8>) -> [Substring] {
+            String(decoding: bytes[start..<(bytes.count - end)], as: UTF8.self)
+                .split(separator: "\n", omittingEmptySubsequences: false)
+        }
+        let edited = lines(new)
+        let matches = LineAlignment(old: lines(old), new: edited).matches
+
+        var result = Array(individual[..<head])
+        result.reserveCapacity(head + edited.count + tail)
+        for line in 0..<(tail > 0 ? edited.count : edited.count - 1) {
+            if let source = matches[line], head + source < individual.count {
+                result.append(individual[head + source])
             } else {
                 result.append(result.last ?? dominant)
             }
         }
-        return LineEndings(dominant: dominant, individual: result)
+        // The first of the tail's terminators belongs to the line just done.
+        if tail > 1 { result += individual.suffix(tail - 1) }
+        return result
     }
 
     /// `text` with its terminators put back.
@@ -85,13 +135,17 @@ struct LineEndings: Equatable {
             return dominant == .lf ? text
                 : text.replacingOccurrences(of: "\n", with: dominant.literal)
         }
+        var text = text.native
         var output: [UInt8] = []
         output.reserveCapacity(text.utf8.count + individual.count)
         var line = 0
-        for byte in text.utf8 {
-            guard byte == 0x0A else { output.append(byte); continue }
-            output.append(contentsOf: individual[line].literal.utf8)
-            line += 1
+        text.withUTF8 { bytes in
+            for byte in bytes {
+                guard byte == 0x0A else { output.append(byte); continue }
+                if individual[line] != .lf { output.append(0x0D) }
+                if individual[line] != .cr { output.append(0x0A) }
+                line += 1
+            }
         }
         return String(decoding: output, as: UTF8.self)
     }
@@ -215,6 +269,10 @@ enum SaveProblem: LocalizedError, Equatable {
     case inexact
     /// Another tab has the destination open.
     case openElsewhere
+    /// The document's own path has become a link to some other file.
+    case redirected
+    /// The destination chosen is a link, and this is the file it leads to.
+    case link(to: String)
 
     var errorDescription: String? {
         switch self {
@@ -228,6 +286,24 @@ enum SaveProblem: LocalizedError, Equatable {
             return "Saving would convert parts of the file you have not edited."
         case .openElsewhere:
             return "That file is open in another tab."
+        case .redirected:
+            return "A link to a different file is now in its place. Your text is still in this tab."
+        case .link(let path):
+            return "It leads to “\(path)”, and that is the file that would be replaced."
+        }
+    }
+}
+
+/// Why something will not be opened as text.
+enum OpenProblem: LocalizedError, Equatable {
+    case notText, folder, notAFile, brokenLink
+
+    var errorDescription: String? {
+        switch self {
+        case .notText: return "This file does not appear to contain plain text."
+        case .folder: return "This is a folder, not a text file."
+        case .notAFile: return "This is not an ordinary file."
+        case .brokenLink: return "This is a link, and the file it leads to cannot be found."
         }
     }
 }
@@ -241,16 +317,24 @@ enum TextFile {
         var revision: SHA256.Digest
         /// Whether encoding `text` again gives back the very same bytes.
         var isExact: Bool
+        /// In UTF-8 bytes.
+        var longestLine: Int
     }
+
+    /// Past these a document still opens, but only once the user agrees. From
+    /// `make bench` on an M1: at 50 MB, half a second to open and 50 ms a
+    /// keystroke; on a line of 500,000 characters, half a second a keystroke.
+    static let largeSize = 50 << 20
+    static let largeLine = 500_000
 
     /// Which file a path leads to, whatever the path is.
     struct Identity: Equatable {
         var device: dev_t
         var inode: ino_t
 
-        init?(of url: URL) {
+        init?(of url: URL, followingLinks: Bool = true) {
             var info = stat()
-            guard stat(url.path, &info) == 0 else { return nil }
+            guard (followingLinks ? stat(url.path, &info) : lstat(url.path, &info)) == 0 else { return nil }
             device = info.st_dev
             inode = info.st_ino
         }
@@ -261,31 +345,107 @@ enum TextFile {
     /// Follows symbolic links and Finder aliases to the file itself. An atomic
     /// write replaces whatever is at its path, so one aimed at a link would
     /// put a second copy in its place and leave the real file behind.
-    static func canonical(_ url: URL) -> URL {
-        let resolved = url.resolvingSymlinksInPath()
-        let isAlias = (try? resolved.resourceValues(forKeys: [.isAliasFileKey]))?.isAliasFile ?? false
-        guard isAlias, let target = try? URL(resolvingAliasFileAt: resolved, options: .withoutUI) else {
-            return resolved
+    ///
+    /// Documents are opened by this path and keep it, so a link pointed
+    /// somewhere else later does not take their saves with it.
+    static func resolve(_ url: URL) throws -> URL {
+        var file = url.resolvingSymlinksInPath()
+        // An alias can lead to another link, but not for ever.
+        for _ in 0..<8 {
+            guard isLink(file) else {
+                // A symbolic link to nothing resolves all the same.
+                if isLink(url), Identity(of: file) == nil { throw OpenProblem.brokenLink }
+                return file
+            }
+            guard let target = try? URL(resolvingAliasFileAt: file, options: [.withoutUI, .withoutMounting])
+            else { break }
+            file = target.resolvingSymlinksInPath()
         }
-        return target.resolvingSymlinksInPath()
+        throw OpenProblem.brokenLink
+    }
+
+    static func canonical(_ url: URL) -> URL {
+        (try? resolve(url)) ?? url.resolvingSymlinksInPath()
+    }
+
+    /// Whether the last part of the path is itself a symbolic link or an alias.
+    static func isLink(_ url: URL) -> Bool {
+        // A fresh URL: they remember what they were asked before.
+        let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isAliasFileKey])
+        return values?.isAliasFile ?? false
     }
 
     static func isSameFile(_ a: URL, _ b: URL) -> Bool {
-        if canonical(a).path == canonical(b).path { return true }
+        let (a, b) = (canonical(a), canonical(b))
+        if a.path == b.path { return true }
         guard let identity = Identity(of: a) else { return false }
         return identity == Identity(of: b)
     }
 
     // MARK: - Reading
 
-    static func read(_ url: URL) throws -> Contents {
-        let data = try Data(contentsOf: url)
-        guard let contents = decode(data, taggedAs: encodingTag(of: url)) else {
-            throw CocoaError(.fileReadUnknownStringEncoding)
+    static func read(_ file: URL) throws -> Contents {
+        try contents(of: data(at: file), at: file)
+    }
+
+    /// The bytes of an ordinary file. Anything else is turned away unopened,
+    /// as opening a pipe would wait for someone to write to it.
+    static func data(at file: URL) throws -> Data {
+        var info = stat()
+        if stat(file.path, &info) == 0 {
+            switch info.st_mode & S_IFMT {
+            case S_IFREG: break
+            case S_IFDIR: throw OpenProblem.folder
+            default: throw OpenProblem.notAFile
+            }
+        }
+        return try Data(contentsOf: file)
+    }
+
+    static func size(of file: URL) -> Int {
+        var info = stat()
+        return stat(file.path, &info) == 0 ? Int(info.st_size) : 0
+    }
+
+    static func contents(of data: Data, at file: URL) throws -> Contents {
+        guard let contents = decode(data, taggedAs: encodingTag(of: file)) else {
+            throw OpenProblem.notText
         }
         return contents
     }
 
+    /// Latin-1 gives every byte a meaning, so that something decodes does not
+    /// make it text. Judged on the decoded characters, whatever the encoding:
+    ///
+    /// - any NUL means binary, the rule `grep` and `git` use;
+    /// - so do other control characters in more than one place in twenty. A few
+    ///   are normal: escape sequences in a log, a form feed in old source;
+    /// - a PDF can be made of nothing but printable characters, so it goes by
+    ///   its signature.
+    ///
+    /// The bytes 80–9F do not count, being letters and quotes in the Windows
+    /// and Mac encodings. What this gets wrong: a text file with a stray NUL is
+    /// refused, as is UTF-16 with neither mark nor tag, and a binary format
+    /// written in printable characters is let through.
+    private static func examine(_ text: inout String) -> (isText: Bool, longestLine: Int) {
+        if text.hasPrefix("%PDF-") { return (false, 0) }
+        return text.withUTF8 { bytes in
+            var (controls, line, longest) = (0, 0, 0)
+            for byte in bytes {
+                line += 1
+                guard byte < 0x20 || byte == 0x7F else { continue }
+                switch byte {
+                case 0: return (false, 0)
+                case 0x0A: longest = max(longest, line - 1); line = 0
+                case 0x08, 0x09, 0x0B, 0x0C, 0x0D, 0x1B: break
+                default: controls += 1
+                }
+            }
+            return (controls * 20 <= bytes.count, max(longest, line))
+        }
+    }
+
+    /// Nil if the bytes are not those of a text.
     static func decode(_ data: Data, taggedAs tag: String.Encoding? = nil) -> Contents? {
         // UTF-32's little-endian mark begins with UTF-16's, so it goes first.
         let marks: [([UInt8], String.Encoding)] = [
@@ -304,10 +464,13 @@ enum TextFile {
         for format in candidates {
             let body = data.dropFirst(format.byteOrderMark.count)
             guard let decoded = String(data: body, encoding: format.encoding) else { continue }
-            let (text, endings) = LineEndings.normalize(decoded)
+            var (text, endings) = LineEndings.normalize(decoded)
+            let (isText, longestLine) = examine(&text)
+            guard isText else { return nil }
             return Contents(text: text, endings: endings, format: format,
                             revision: SHA256.hash(data: data),
-                            isExact: format.encode(decoded) == data)
+                            isExact: format.encode(decoded) == data,
+                            longestLine: longestLine)
         }
         return nil
     }
@@ -324,10 +487,13 @@ enum TextFile {
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing,
                                        error: &coordinationError) { target in
             result = Result {
+                // The path was followed to its end before this, so a link here
+                // has only just appeared. Replacing it would destroy it.
+                guard !isLink(target) else { throw SaveProblem.redirected }
                 if let expected {
                     let current: Data
                     do {
-                        current = try Data(contentsOf: target)
+                        current = try self.data(at: target)
                     } catch CocoaError.fileReadNoSuchFile {
                         throw SaveProblem.missing
                     }

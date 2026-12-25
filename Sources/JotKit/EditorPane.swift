@@ -10,6 +10,8 @@ struct SaveConsent: OptionSet {
     static let inexact = SaveConsent(rawValue: 2)
     /// Change the encoding to UTF-8.
     static let utf8 = SaveConsent(rawValue: 4)
+    /// Write to the file that the chosen link leads to.
+    static let throughLink = SaveConsent(rawValue: 8)
 }
 
 protocol EditorPaneDelegate: AnyObject {
@@ -18,6 +20,31 @@ protocol EditorPaneDelegate: AnyObject {
     func editorPane(_ pane: EditorPane, autosaveDidFail error: Error)
     /// The file was changed elsewhere while this tab has edits of its own.
     func editorPaneDidFindConflict(_ pane: EditorPane)
+}
+
+/// Whether a document's file is there to be read. Separate from having unsaved
+/// edits: a clean document can lose its file, and stays readable.
+enum FileState {
+    case present, missing, replacedByLink, unreadable, notText
+
+    var note: String? {
+        switch self {
+        case .present: return nil
+        case .missing: return "File is missing"
+        case .replacedByLink: return "File was replaced by a link"
+        case .unreadable: return "File cannot be read"
+        case .notText: return "File is no longer text"
+        }
+    }
+
+    init(_ error: Error) {
+        switch error {
+        case CocoaError.fileReadNoSuchFile, SaveProblem.missing: self = .missing
+        case SaveProblem.redirected: self = .replacedByLink
+        case is OpenProblem: self = .notText
+        default: self = .unreadable
+        }
+    }
 }
 
 /// One open document: its text stack, its view hierarchy, and everything the
@@ -37,6 +64,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// undoing in one tab would then reach into the others.
     private let documentUndoManager = UndoManager()
 
+    /// The file itself, never a link to it.
     private(set) var url: URL?
     private(set) var isDirty = false
     private(set) var endings = LineEndings()
@@ -47,7 +75,13 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     private var diskRevision: SHA256.Digest?
     private(set) var fileIdentity: TextFile.Identity?
     private var isExact = true
+    private(set) var fileState: FileState = .present {
+        didSet { if fileState != oldValue { delegate?.editorPaneDidChangeState(self) } }
+    }
     private var fileWatch: DispatchSourceFileSystemObject?
+    /// The file was not there a moment ago. Said only if it still is not at the
+    /// next look, since some programs save by deleting first.
+    private var suspectsMissing = false
     private var pendingDiskCheck: DispatchWorkItem?
     /// The outside revision already asked about, so that it is asked about once.
     private var reportedRevision: SHA256.Digest?
@@ -63,6 +97,8 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     private var font: NSFont = EditorFont.monospaced(size: 13)
     private var ltrStyle = NSParagraphStyle.default
     private var rtlStyle = NSParagraphStyle.default
+    /// The font and tab width the text is currently set in.
+    private var builtFor: (font: NSFont, tabWidth: Int)?
 
     private var lastEditedRange = NSRange(location: 0, length: 0)
     private var hasPendingEdit = false
@@ -143,7 +179,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     var toolTipText: String {
-        if let url { return url.path }
+        if let url { return [url.path, fileState.note].compactMap { $0 }.joined(separator: "\n") }
         return openingLine(limit: 80) ?? "Unsaved document"
     }
 
@@ -331,6 +367,18 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// Rebuilds the font, tab stops and the two paragraph styles, then
     /// re-applies them across the document.
     private func rebuildTextAttributes() {
+        // A new theme is only a new colour. Setting the font again would undo
+        // every substitute AppKit has put in for characters it lacks, and in a
+        // large document those are slow to find.
+        let tabWidth = Settings.shared.tabWidth
+        if let builtFor, builtFor.font == font, builtFor.tabWidth == tabWidth {
+            storage.addAttribute(.foregroundColor, value: theme.foreground,
+                                 range: NSRange(location: 0, length: storage.length))
+            textView.typingAttributes[.foregroundColor] = theme.foreground
+            return
+        }
+        builtFor = (font, tabWidth)
+
         let advance = max(("0" as NSString).size(withAttributes: [.font: font]).width, 1)
         layoutManager.characterAdvance = advance
 
@@ -386,18 +434,15 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         switch directionMode {
         case .forceLTR:
             documentDirection = .ltr
-            textView.baseWritingDirection = .leftToRight
             applyUniformStyle(ltrStyle, range: full)
 
         case .forceRTL:
             documentDirection = .rtl
-            textView.baseWritingDirection = .rightToLeft
             applyUniformStyle(rtlStyle, range: full)
 
         case .auto:
             let detected = BiDi.documentDirection(in: text)
             documentDirection = detected == .rtl ? .rtl : .ltr
-            textView.baseWritingDirection = documentDirection == .rtl ? .rightToLeft : .leftToRight
             if rescanDocument {
                 // Paragraph-by-paragraph resolution is the interesting case but
                 // it is O(document) — some 35 ms per million characters, once
@@ -408,6 +453,17 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
                     applyUniformStyle(documentDirection == .rtl ? rtlStyle : ltrStyle, range: full)
                 }
             }
+        }
+
+        // Every paragraph has its style by now, so this is for one with nothing
+        // in it. The text view's own `baseWritingDirection` would go through
+        // the whole text again, replacing each style with a copy.
+        let style = documentDirection == .rtl ? rtlStyle : ltrStyle
+        textView.defaultParagraphStyle = style
+        let caret = min(textView.selectedRange().location, text.length)
+        if text.paragraphRange(for: NSRange(location: caret, length: 0)).length == 0,
+           directionMode != .auto || textView.typingAttributes[Self.paragraphDirectionKey] == nil {
+            textView.typingAttributes[.paragraphStyle] = style
         }
 
         // Only the gutter follows the document. The window chrome — tab bar,
@@ -504,6 +560,21 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         return chosenDirection(of: paragraph)
     }
 
+    /// A plain text view keeps typing with the same attributes wherever the
+    /// caret goes, and would carry a direction set by hand to other paragraphs.
+    private func typeInDirectionOfParagraph() {
+        let text = storage.string as NSString
+        let caret = textView.selectedRange().location
+        guard caret <= text.length else { return }
+        var paragraph = text.paragraphRange(for: NSRange(location: caret, length: 0))
+        // A new last line goes on as the one before it.
+        if paragraph.length == 0, caret > 0 {
+            paragraph = text.paragraphRange(for: NSRange(location: caret - 1, length: 0))
+        }
+        textView.typingAttributes[Self.paragraphDirectionKey] =
+            chosenDirection(of: paragraph).map { $0 == .rtl ? 1 : 0 }
+    }
+
     private static func direction(_ value: Any?) -> TextDirection? {
         (value as? Int).map { $0 == 1 ? .rtl : .ltr }
     }
@@ -541,19 +612,26 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     // MARK: - Document I/O
 
     func loadDocument(from url: URL) throws {
-        let contents = try TextFile.read(url)
+        let file = try TextFile.resolve(url)
+        show(try TextFile.read(file), from: file)
+    }
+
+    /// Takes on what was read from `file`, which is past any links.
+    func show(_ contents: TextFile.Contents, from file: URL) {
         endings = contents.endings
         format = contents.format
         diskRevision = contents.revision
         isExact = contents.isExact
-        fileIdentity = TextFile.Identity(of: url)
+        fileIdentity = TextFile.Identity(of: file)
 
         setContents(contents.text)
-        self.url = url
+        url = file
+        fileState = .present
+        suspectsMissing = false
         OpenDocuments.shared.add(self)
         discardDraft()
         markClean()
-        language = Languages.detect(url: url, contents: contents.text)
+        language = Languages.detect(url: file, contents: contents.text)
         watchFile()
         documentUndoManager.removeAllActions()
         delegate?.editorPaneDidChangeState(self)
@@ -565,6 +643,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         self.url = url
         autosaveFailureReported = false
         watchFile()
+        scheduleDiskCheck()
         delegate?.editorPaneDidChangeState(self)
     }
 
@@ -589,12 +668,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         hasParagraphDirections = false
         let full = NSRange(location: 0, length: storage.length)
         storage.beginEditing()
-        storage.replaceCharacters(in: full, with: text)
-        storage.setAttributes([
-            .font: font,
-            .foregroundColor: theme.foreground,
-            .paragraphStyle: ltrStyle
-        ], range: NSRange(location: 0, length: storage.length))
+        storage.replaceCharacters(in: full, with: styled(text))
         storage.endEditing()
 
         highlighter.reloadDocument()
@@ -605,37 +679,106 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         gutter.needsDisplay = true
     }
 
+    /// `text` with its attributes, and for text with RTL in it the fonts that
+    /// stand in for characters the editor's own lacks. AppKit would find those
+    /// itself on first display, but by splitting one long list of runs in two
+    /// over and over: 22 seconds for 10 MB. In pieces it takes under two.
+    private func styled(_ text: String) -> NSAttributedString {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: theme.foreground, .paragraphStyle: ltrStyle
+        ]
+        let source = text as NSString
+        guard directionMode == .auto,
+              BiDi.containsRTL(in: source, range: NSRange(location: 0, length: source.length)) else {
+            return NSAttributedString(string: text, attributes: attributes)
+        }
+        let fallback = BiDi.documentDirection(in: source) == .rtl ? rtlStyle : ltrStyle
+        let result = NSMutableAttributedString()
+        var start = 0
+        while start < source.length {
+            autoreleasepool {
+                let last = min(start + 16_384, source.length) - 1
+                let end = NSMaxRange(source.paragraphRange(for: NSRange(location: last, length: 0)))
+                let piece = NSMutableAttributedString(
+                    string: source.substring(with: NSRange(location: start, length: end - start)),
+                    attributes: attributes)
+                let characters = piece.string as NSString
+                var line = 0
+                while line < characters.length {
+                    let paragraph = characters.paragraphRange(for: NSRange(location: line, length: 0))
+                    let style: NSParagraphStyle
+                    switch BiDi.firstStrongDirection(in: characters, range: paragraph) {
+                    case .rtl: style = rtlStyle
+                    case .ltr: style = ltrStyle
+                    case .neutral: style = fallback
+                    }
+                    if style !== ltrStyle { piece.addAttribute(.paragraphStyle, value: style, range: paragraph) }
+                    line = NSMaxRange(paragraph)
+                }
+                piece.fixAttributes(in: NSRange(location: 0, length: piece.length))
+                result.append(piece)
+                start = end
+            }
+        }
+        return result
+    }
+
+    /// Where the document's file is now. Usually `url`; but if a link has been
+    /// put there, only where it leads to that same file.
+    private func ownFile(_ url: URL) throws -> URL {
+        let file = TextFile.canonical(url)
+        guard TextFile.isLink(url) || file.path != url.path,
+              TextFile.Identity(of: url, followingLinks: false) != nil else { return url }
+        guard let fileIdentity, TextFile.Identity(of: file) == fileIdentity else {
+            throw SaveProblem.redirected
+        }
+        return file
+    }
+
     /// Writes the document to its own file, or to `target`. Throws a
     /// `SaveProblem`, with nothing written, where going ahead needs a decision.
     @discardableResult
     func save(to target: URL? = nil, consent: SaveConsent = []) throws -> URL {
-        guard let destination = target ?? url else {
+        let isOwnFile: Bool
+        let file: URL
+        if let url, target == nil || TextFile.isSameFile(url, target!) {
+            isOwnFile = true
+            file = try ownFile(url)
+        } else if let target {
+            isOwnFile = false
+            file = try TextFile.resolve(target)
+            if OpenDocuments.shared.pane(showing: file, excluding: self) != nil {
+                throw SaveProblem.openElsewhere
+            }
+            // Agreeing to replace a link is not agreeing to replace this.
+            if TextFile.isLink(target), !consent.contains(.throughLink) {
+                throw SaveProblem.link(to: file.path)
+            }
+        } else {
             throw CocoaError(.fileNoSuchFile)
-        }
-        let isOwnFile = url.map { TextFile.isSameFile($0, destination) } ?? false
-        if !isOwnFile, OpenDocuments.shared.pane(showing: destination, excluding: self) != nil {
-            throw SaveProblem.openElsewhere
         }
         let newFormat = consent.contains(.utf8) ? TextFormat() : format
         if isOwnFile, !isExact, consent.isDisjoint(with: [.inexact, .utf8]) {
             throw SaveProblem.inexact
         }
 
-        let newEndings = endings.realigned(from: savedContents as String, to: storage.string)
-        guard let data = newFormat.encode(newEndings.apply(to: storage.string)) else {
+        let text = storage.string.native
+        let newEndings = endings.realigned(from: savedContents as String, to: text)
+        guard let data = newFormat.encode(newEndings.apply(to: text)) else {
             throw SaveProblem.notEncodable
         }
         let checksDisk = isOwnFile && !consent.contains(.replaceOnDisk)
-        let file = TextFile.canonical(destination)
         try TextFile.write(data, format: newFormat, to: file,
                            expecting: checksDisk ? diskRevision : nil)
 
-        url = destination
+        url = file
         endings = newEndings
         format = newFormat
         diskRevision = SHA256.hash(data: data)
         fileIdentity = TextFile.Identity(of: file)
         isExact = true
+        fileState = .present
+        suspectsMissing = false
         OpenDocuments.shared.add(self)
         watchFile()
         markClean()
@@ -643,26 +786,42 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         // weight — and would otherwise reappear as a duplicate untitled tab.
         discardDraft()
         if language.id == "plain" {
-            language = Languages.detect(url: destination, contents: storage.string)
+            language = Languages.detect(url: file, contents: storage.string)
         }
         delegate?.editorPaneDidChangeState(self)
-        return destination
+        return file
     }
 
     // MARK: - Changes made elsewhere
 
     /// Watches the file itself. Most programs save by putting a new file in the
     /// old one's place, so the watch is set again after everything it reports.
+    /// With no file there, watches the nearest folder there is for its return.
     private func watchFile() {
+        guard let url, !isRetired else { return }
+        var descriptor = open(url.path, O_EVTONLY)
+        // Without permission to read, a file cannot be watched afresh, but a
+        // watch from before still sees the permission come back.
+        if descriptor < 0, errno == EACCES, fileWatch != nil { return }
         fileWatch?.cancel()
         fileWatch = nil
-        guard let url, !isRetired else { return }
-        let descriptor = open(url.path, O_EVTONLY)
+
+        let isFolder = descriptor < 0
+        var folder = url
+        while descriptor < 0, folder.path != "/" {
+            folder.deleteLastPathComponent()
+            descriptor = open(folder.path, O_EVTONLY)
+        }
         guard descriptor >= 0 else { return }
+        let watched = descriptor
         let watch = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: descriptor, eventMask: [.write, .extend, .delete, .rename], queue: .main)
-        watch.setEventHandler { [weak self] in self?.scheduleDiskCheck() }
-        watch.setCancelHandler { close(descriptor) }
+            fileDescriptor: watched, eventMask: [.write, .extend, .delete, .rename, .attrib], queue: .main)
+        watch.setEventHandler { [weak self] in
+            // Other files come and go in a folder; they must not put this off.
+            if isFolder, self?.pendingDiskCheck != nil { return }
+            self?.scheduleDiskCheck()
+        }
+        watch.setCancelHandler { close(watched) }
         watch.resume()
         fileWatch = watch
     }
@@ -672,6 +831,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         guard url != nil, !isRetired else { return }
         pendingDiskCheck?.cancel()
         let check = DispatchWorkItem { [weak self] in
+            self?.pendingDiskCheck = nil
             // A question waits until the user is here and not answering another.
             let isBusy = NSApplication.shared.modalWindow != nil
                 || RunLoop.main.currentMode == .eventTracking   // a menu is open
@@ -685,14 +845,40 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// Catches up with the file. With no edits here the new text is simply
     /// shown; otherwise it is for the user to say which version to keep.
     func checkDisk(canAsk: Bool = true) {
-        guard let url, !isRetired, !textView.hasMarkedText() else { return }
+        guard let url, !isRetired else { return }
+        guard !textView.hasMarkedText() else { return scheduleDiskCheck(after: 1) }
         watchFile()
-        guard let data = try? Data(contentsOf: url) else { return }
+        let data: Data
+        do {
+            let file = try ownFile(url)
+            if file.path != url.path { return fileDidMove(to: file) }
+            data = try TextFile.data(at: file)
+        } catch {
+            let state = FileState(error)
+            if state == .missing, fileState == .present, !suspectsMissing {
+                suspectsMissing = true
+                scheduleDiskCheck(after: 0.5)
+            } else {
+                fileState = state
+            }
+            return
+        }
+        suspectsMissing = false
+
         let revision = SHA256.hash(data: data)
-        guard revision != diskRevision else { return }
-        if !isDirty || (try? TextFile.read(url))?.text == storage.string {
-            try? reload()
-        } else if canAsk, revision != reportedRevision {
+        guard revision != diskRevision else {
+            guard fileState != .present else { return }
+            fileState = .present
+            autosaveFailureReported = false
+            if isDirty { scheduleAutosave() }
+            return
+        }
+        // What is here is all there is to go on if the new file is not text.
+        let incoming = try? TextFile.contents(of: data, at: url)
+        fileState = incoming == nil ? .notText : .present
+        if let incoming, !isDirty || incoming.text == storage.string {
+            replaceContents(with: incoming, from: url)
+        } else if isDirty, canAsk, revision != reportedRevision {
             reportedRevision = revision
             delegate?.editorPaneDidFindConflict(self)
         }
@@ -701,10 +887,15 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// Reads the file again, keeping the user's place in it.
     func reload() throws {
         guard let url else { return }
+        let file = try ownFile(url)
+        replaceContents(with: try TextFile.read(file), from: file)
+    }
+
+    private func replaceContents(with contents: TextFile.Contents, from file: URL) {
         let selection = textView.selectedRange()
         let origin = scrollView.contentView.bounds.origin
         let chosen = language
-        try loadDocument(from: url)
+        show(contents, from: file)
         if language.id != chosen.id { language = chosen }
         let location = min(selection.location, storage.length)
         textView.setSelectedRange(NSRange(location: location,
@@ -956,7 +1147,8 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
                 let detected = BiDi.documentDirection(in: storage.string as NSString)
                 let resolved: TextDirection = detected == .rtl ? .rtl : .ltr
                 if resolved != documentDirection {
-                    resolveDirection(rescanDocument: false)
+                    // Paragraphs with no letters of their own follow along.
+                    resolveDirection(rescanDocument: true)
                 }
             }
         }
@@ -967,6 +1159,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
+        if hasParagraphDirections { typeInDirectionOfParagraph() }
         gutter.needsDisplay = true
         delegate?.editorPaneDidChangeSelection(self)
     }

@@ -621,8 +621,494 @@ private func fidelityTests() {
     }
 }
 
+/// Lets timers and file watches run until `done`, or three seconds have gone.
+private func wait(until done: () -> Bool) {
+    let deadline = Date().addingTimeInterval(3)
+    while !done(), Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+}
+
+private func alias(to target: URL, in folder: URL, named name: String = "alias") -> URL {
+    let url = folder.appendingPathComponent(name)
+    if let data = try? target.bookmarkData(options: .suitableForBookmarkFile) {
+        try? URL.writeBookmarkData(data, to: url)
+    }
+    return url
+}
+
+private func symlink(to target: URL, in folder: URL) -> URL {
+    let url = folder.appendingPathComponent("link.txt")
+    try? files.createSymbolicLink(at: url, withDestinationURL: target)
+    return url
+}
+
+private func openDescriptors() -> Int {
+    (try? files.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
+}
+
+private func admissionTests() {
+    suite("Opening only text") {
+
+        let picture = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8,
+                                       samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let binaries: [(String, Data)] = [
+            ("image.png", picture.representation(using: .png, properties: [:])!),
+            ("archive.zip", Data([0x50, 0x4B, 3, 4, 20, 0, 0, 0, 8, 0]) + Data("a.txt".utf8)),
+            ("paper.pdf", Data("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".utf8)),
+            ("renamed.txt", Data((0..<4000).map { UInt8(truncatingIfNeeded: $0 &* 167 &+ $0 >> 3) })),
+            ("without-nul", Data((0..<4000).map { UInt8($0 * 167 % 255 + 1) }))
+        ]
+
+        test("binary files are refused, and nothing is disturbed") {
+            for (name, data) in binaries {
+                let target = file(data, named: name)
+                let script = Script()
+                let workspace = script.workspace(store(folder("drafts")))
+                let blank = workspace.newTab(nil)
+                workspace.open(url: target)
+                expectEqual(script.notices, ["Could not open “\(name)”"], name)
+                expectTrue(workspace.panes == [blank] && blank.url == nil, "the blank tab is still blank")
+                type(blank, "mine")
+                workspace.open(url: target)
+                expectTrue(workspace.panes == [blank] && workspace.currentPane === blank)
+                expectEqual([blank.textView.string, blank.title], ["mine", "Untitled"])
+                blank.flushAutosave()
+                expectEqual(bytes(target), data)
+            }
+        }
+
+        test("folders, pipes and dead links are refused without waiting") {
+            let place = folder("special")
+            let pipe = place.appendingPathComponent("pipe")
+            mkfifo(pipe.path, 0o600)
+            let dead = symlink(to: place.appendingPathComponent("nothing"), in: place)
+            for (url, problem) in [(place, OpenProblem.folder), (pipe, .notAFile), (dead, .brokenLink)] {
+                var thrown: OpenProblem?
+                let ms = elapsedMilliseconds {
+                    do { try EditorPane(theme: .dark).loadDocument(from: url) } catch { thrown = error as? OpenProblem }
+                }
+                expectEqual(thrown, problem)
+                expectTrue(ms < 1000)
+            }
+        }
+
+        test("real text of every kind still opens and comes back exactly") {
+            let texts: [(String, Data)] = [
+                ("Latin-1", "Crème brûlée à la façon de Zoë\n".data(using: .isoLatin1)!),
+                ("Windows quotes", "\u{201C}smart\u{201D} \u{2013} quotes\u{2026}\n".data(using: .windowsCP1252)!),
+                ("Shift-JIS", "日本語のテキストです。\n".data(using: .shiftJIS)!),
+                ("UTF-8", Data("שלום مرحبا 日本 🎉\n".utf8)),
+                ("bidi controls", Data("\u{202B}\u{2067}a\u{2069}\u{202C}\u{200F}\u{200E}\u{FEFF}\u{061C}\n".utf8)),
+                ("UTF-8 mark", Data([0xEF, 0xBB, 0xBF]) + Data("abc".utf8)),
+                ("UTF-16", Data([0xFF, 0xFE]) + "abc שלום\n".data(using: .utf16LittleEndian)!),
+                ("UTF-16 BE", Data([0xFE, 0xFF]) + "abc\n".data(using: .utf16BigEndian)!),
+                ("UTF-32", Data([0xFF, 0xFE, 0, 0]) + "abc\n".data(using: .utf32LittleEndian)!),
+                ("tabs and terminators", Data("a\tb\r\nc\rd\n\u{0C}\n".utf8)),
+                ("a coloured log", Data("\u{1B}[31mred\u{1B}[0m\n".utf8)),
+                ("a script", Data("#!/bin/sh\necho hi\n".utf8)),
+                ("empty", Data())
+            ]
+            for (name, data) in texts {
+                let target = file(data, named: "no-extension")
+                let pane = EditorPane(theme: .dark)
+                expectNotNil(try? pane.loadDocument(from: target), name)
+                replaceAll(pane, pane.textView.string + "x")
+                pane.textView.undoManager?.undo()
+                expectNotNil(try? pane.save(), name)
+                expectEqual(bytes(target), data, name)
+            }
+        }
+
+        test("a file replaced by something else does not reach the tab") {
+            for edited in [false, true] {
+                let target = file("keep me")
+                let script = Script()
+                let workspace = script.workspace(store(folder("drafts")))
+                workspace.open(url: target)
+                let pane = workspace.currentPane!
+                if edited { withAutosave(false) { type(pane, "x") } }
+                let binary = binaries[0].1
+                try? binary.write(to: target, options: .atomic)
+                script.answers = [.reload, .reload]
+                pane.checkDisk()
+                pane.checkDisk()
+                expectEqual(pane.textView.string, edited ? "xkeep me" : "keep me")
+                expectEqual([pane.isDirty, script.notices.count == 1], [edited, edited], "one report at most")
+                expectEqual(pane.fileState, .notText)
+                type(pane, "y")
+                pane.flushAutosave()
+                expectEqual(bytes(target), binary, "not written over")
+            }
+        }
+
+        test("very large files and very long lines ask first") {
+            let big = file("small")
+            truncate(big.path, off_t(TextFile.largeSize + 1))
+            let long = file(String(repeating: "a", count: TextFile.largeLine + 1))
+            let script = Script()
+            let workspace = script.workspace(store(folder("drafts")))
+            let blank = workspace.newTab(nil)
+            workspace.open(url: big)
+            workspace.open(url: long)
+            expectEqual(script.asked.map { $0.buttons.map(\.choice) }, [[.cancel, .open], [.cancel, .open]])
+            expectTrue(blank.url == nil && workspace.panes.count == 1)
+            script.answers = [.open]
+            workspace.open(url: long)
+            expectEqual(blank.url?.lastPathComponent, long.lastPathComponent)
+        }
+    }
+}
+
+private func linkTests() {
+    suite("Links and aliases") {
+
+        test("an alias edits the file it leads to") {
+            let target = file("A")
+            let link = alias(to: target, in: folder("alias"))
+            let before = bytes(link)
+            expectTrue(TextFile.isLink(link))
+            let workspace = Script().workspace(store(folder("drafts")))
+            workspace.open(url: link)
+            let pane = workspace.currentPane!
+            expectEqual(pane.textView.string, "A")
+            expectEqual(pane.url?.lastPathComponent, "note.txt")
+            type(pane, "x")
+            expectTrue(workspace.save(pane: pane, forcingPanel: false))
+            expectEqual(text(target), "xA")
+            expectTrue(TextFile.isLink(link) && bytes(link) == before, "the alias is as it was")
+            try? Data("outside".utf8).write(to: target)
+            wait { pane.textView.string == "outside" }
+            expectEqual(pane.textView.string, "outside", "changes are noticed through it")
+        }
+
+        test("a file and its alias are one document, either way round") {
+            for aliasFirst in [false, true] {
+                let target = file("A")
+                let link = alias(to: target, in: folder("alias"))
+                let (a, b) = (Script().workspace(store(folder("a"))), Script().workspace(store(folder("b"))))
+                a.open(url: aliasFirst ? link : target)
+                b.open(url: aliasFirst ? target : link)
+                expectEqual(a.panes.count, 1)
+                expectTrue(b.panes.allSatisfy { $0.url == nil })
+            }
+        }
+
+        test("pointing a link elsewhere does not take the document along") {
+            for isAlias in [false, true] {
+                let (target, other, place) = (file("A"), file("A"), folder("links"))
+                let link = isAlias ? alias(to: target, in: place) : symlink(to: target, in: place)
+                let pane = EditorPane(theme: .dark)
+                expectNotNil(try? pane.loadDocument(from: link))
+                try? files.removeItem(at: link)
+                _ = isAlias ? alias(to: other, in: place) : symlink(to: other, in: place)
+                type(pane, "x")
+                expectNotNil(try? pane.save())
+                expectEqual([text(target), text(other)], ["xA", "A"])
+            }
+        }
+
+        test("a link put in the file's place is not followed or replaced") {
+            let (target, other) = (file("A"), file("A"))
+            let script = Script()
+            let workspace = script.workspace(store(folder("drafts")))
+            workspace.open(url: target)
+            let pane = workspace.currentPane!
+            try? files.removeItem(at: target)
+            try? files.createSymbolicLink(at: target, withDestinationURL: other)
+            pane.checkDisk()
+            expectEqual(pane.fileState, .replacedByLink)
+            type(pane, "x")
+            script.answers = [.cancel]
+            expectFalse(workspace.save(pane: pane, forcingPanel: false))
+            expectEqual(script.asked.last?.buttons.map(\.choice), [.saveCopy, .cancel])
+            pane.flushAutosave()
+            expectEqual(text(other), "A")
+            expectTrue(TextFile.isLink(target))
+        }
+
+        test("a file moved away with a link left behind is followed") {
+            let target = file("A")
+            let moved = folder("dotfiles").appendingPathComponent("moved.txt")
+            let pane = EditorPane(theme: .dark)
+            try? pane.loadDocument(from: target)
+            try? files.moveItem(at: target, to: moved)
+            try? files.createSymbolicLink(at: target, withDestinationURL: moved)
+            type(pane, "x")
+            expectNotNil(try? pane.save())
+            expectEqual(text(moved), "xA")
+            expectTrue(TextFile.isLink(target))
+        }
+
+        test("Save As onto a link asks about the file it leads to") {
+            for isAlias in [false, true] {
+                let target = file("theirs")
+                let place = folder("links")
+                let link = isAlias ? alias(to: target, in: place) : symlink(to: target, in: place)
+                let script = Script()
+                let workspace = script.workspace(store(folder("drafts")))
+                let pane = workspace.newTab(nil)
+                type(pane, "mine")
+                script.destinations = [link, link]
+                expectFalse(workspace.save(pane: pane, forcingPanel: true))
+                expectEqual(text(target), "theirs")
+                expectTrue(script.asked[0].detail.contains("note.txt"))
+                script.answers = [.throughLink]
+                expectTrue(workspace.save(pane: pane, forcingPanel: true))
+                expectEqual(text(target), "mine")
+                expectTrue(TextFile.isLink(link))
+            }
+        }
+
+        test("an alias follows a moved file, and a broken one opens nothing") {
+            let target = file("A")
+            let link = alias(to: target, in: folder("alias"))
+            let moved = target.deletingLastPathComponent().appendingPathComponent("moved.txt")
+            try? files.moveItem(at: target, to: moved)
+            let script = Script()
+            let workspace = script.workspace(store(folder("drafts")))
+            workspace.open(url: link)
+            expectEqual(workspace.currentPane?.url?.lastPathComponent, "moved.txt")
+            workspace.closeTab(at: 0)
+            try? files.removeItem(at: moved)
+            workspace.open(url: link)
+            expectEqual(script.notices.count, 1)
+            expectTrue(workspace.currentPane?.url == nil)
+        }
+    }
+}
+
+private func disappearanceTests() {
+    suite("Files that go missing") {
+
+        test("a file that goes is noted, and its return noticed") {
+            let target = file("A")
+            let script = Script()
+            let workspace = script.workspace(store(folder("drafts")))
+            workspace.open(url: target)
+            let pane = workspace.currentPane!
+            try? files.removeItem(at: target)
+            wait { pane.fileState == .missing }
+            expectEqual(pane.fileState, .missing)
+            expectEqual([pane.textView.string, "\(pane.isDirty)"], ["A", "false"])
+            expectTrue(pane.toolTipText.hasSuffix("File is missing"))
+            try? Data("A".utf8).write(to: target)
+            wait { pane.fileState == .present }
+            expectEqual(pane.fileState, .present)
+
+            // The folder can go too.
+            let home = target.deletingLastPathComponent()
+            try? files.removeItem(at: home)
+            wait { pane.fileState == .missing }
+            try? files.createDirectory(at: home, withIntermediateDirectories: true)
+            try? Data("B".utf8).write(to: target)
+            wait { pane.textView.string == "B" }
+            expectEqual(pane.textView.string, "B")
+            expectEqual([script.asked.count, script.notices.count], [0, 0])
+        }
+
+        test("edits made while it was away are kept for the user to decide") {
+            withAutosave(false) {
+                let target = file("A")
+                let script = Script()
+                let workspace = script.workspace(store(folder("drafts")))
+                workspace.open(url: target)
+                let pane = workspace.currentPane!
+                type(pane, "x")
+                try? files.removeItem(at: target)
+                pane.checkDisk()
+                pane.checkDisk()
+                expectEqual(pane.fileState, .missing)
+                expectTrue(pane.isDirty)
+                expectFalse(files.fileExists(atPath: target.path))
+                try? Data("B".utf8).write(to: target)
+                pane.checkDisk()
+                expectEqual(script.asked.map(\.title), ["“note.txt” has changed on disk."])
+                expectEqual([text(target), pane.textView.string], ["B", "xA"])
+            }
+        }
+
+        test("a missing file is reported once, and saved again once it is back") {
+            withAutosave(true) {
+                let target = file("A")
+                let script = Script()
+                let workspace = script.workspace(store(folder("drafts")))
+                workspace.open(url: target)
+                let pane = workspace.currentPane!
+                try? files.removeItem(at: target)
+                for _ in 0..<3 { type(pane, "x"); pane.flushAutosave() }
+                expectEqual(script.notices.count, 1)
+                expectFalse(files.fileExists(atPath: target.path), "not created again")
+                pane.checkDisk()
+                pane.checkDisk()
+                try? Data("A".utf8).write(to: target)
+                pane.checkDisk()
+                expectEqual(pane.fileState, .present)
+                pane.flushAutosave()
+                expectEqual(text(target), "xxxA")
+            }
+        }
+
+        test("losing permission to read is its own state, and passes") {
+            let target = file("A")
+            let pane = EditorPane(theme: .dark)
+            try? pane.loadDocument(from: target)
+            chmod(target.path, 0)
+            wait { pane.fileState == .unreadable }
+            expectEqual(pane.fileState, .unreadable)
+            expectEqual(pane.textView.string, "A")
+            chmod(target.path, 0o600)
+            wait { pane.fileState == .present }
+            expectEqual(pane.fileState, .present)
+        }
+
+        test("a program that deletes before writing raises nothing") {
+            let target = file("A")
+            let pane = EditorPane(theme: .dark)
+            try? pane.loadDocument(from: target)
+            try? files.removeItem(at: target)
+            pane.checkDisk()
+            expectEqual(pane.fileState, .present, "not on the first look")
+            try? Data("A".utf8).write(to: target)
+            pane.checkDisk()
+            expectEqual(pane.fileState, .present)
+        }
+
+        test("closing leaves no watch behind") {
+            autoreleasepool {
+                let targets = (0..<8).map { _ in file("A") }
+                let workspace = Script().workspace(store(folder("drafts")))
+                workspace.newTab(nil)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                let before = openDescriptors()
+                targets.forEach { workspace.open(url: $0) }
+                expectEqual(openDescriptors(), before + 8)
+                for (pane, target) in zip(workspace.panes, targets) {
+                    try? files.removeItem(at: target)
+                    pane.checkDisk()
+                    pane.checkDisk()
+                }
+                while workspace.panes.contains(where: { $0.url != nil }) { workspace.closeTab(at: 0) }
+                wait { openDescriptors() <= before }
+                expectEqual(openDescriptors(), before)
+            }
+        }
+    }
+}
+
+private func workspaceTests() {
+    suite("Tabs and appearance") {
+
+        /// A, B, C and D, with the caret somewhere in each.
+        func four(_ script: Script = Script()) -> WorkspaceViewController {
+            let workspace = script.workspace(store(folder("drafts")))
+            for name in ["A", "B", "C", "D"] { workspace.open(url: file("text of \(name)", named: name)) }
+            for pane in workspace.panes { pane.textView.setSelectedRange(NSRange(location: 3, length: 2)) }
+            return workspace
+        }
+
+        test("closing another tab leaves the selected one selected") {
+            for selected in [1, 2] {
+                for closed in [0, 3] {
+                    for quietly in [true, false] {
+                        let workspace = four()
+                        workspace.select(index: selected)
+                        let pane = workspace.currentPane!
+                        if quietly { _ = workspace.closeTabQuietly(at: closed) } else { workspace.closeTab(at: closed) }
+                        expectTrue(workspace.currentPane === pane)
+                        expectEqual(workspace.selectedIndex, closed == 0 ? selected - 1 : selected)
+                        expectEqual(pane.textView.selectedRange(), NSRange(location: 3, length: 2))
+                        expectNotNil(pane.superview)
+                    }
+                }
+            }
+        }
+
+        test("closing the selected tab goes to its neighbour, and the last to a blank") {
+            let workspace = four()
+            workspace.select(index: 1)
+            workspace.closeTab(at: 1)
+            expectEqual(workspace.currentPane?.title, "C")
+            for _ in 0..<3 { workspace.closeTab(at: workspace.selectedIndex) }
+            expectEqual(workspace.panes.map(\.title), ["Untitled"])
+        }
+
+        test("a background tab with something to ask gives way again") {
+            withAutosave(false) {
+                for answer in [Prompt.Choice.cancel, .discard, .save] {
+                    let script = Script()
+                    let workspace = four(script)
+                    type(workspace.panes[3], "x")
+                    let (first, last) = (workspace.panes[0], workspace.panes[3])
+                    workspace.select(index: 0)
+                    script.answers = [answer]
+                    workspace.closeTab(at: 3)
+                    expectTrue(workspace.currentPane === first)
+                    expectEqual(workspace.panes.contains(last), answer == .cancel)
+                    expectEqual(last.textView.string, "texxof D")
+                    if answer == .save { expectEqual(text(last.url!), last.textView.string) }
+                    if answer == .discard { expectEqual(text(last.url!), "text of D") }
+                }
+            }
+        }
+
+        test("System follows the system, before and after a fixed theme") {
+            let settings = Settings.shared
+            let (preference, appearance) = (settings.themePreference, NSApplication.shared.appearance)
+            defer {
+                settings.themePreference = preference
+                NSApplication.shared.appearance = appearance
+            }
+            func system(_ dark: Bool) {
+                NSApplication.shared.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            }
+            settings.themePreference = .system
+            system(false)
+            let controller = MainWindowController()
+            let workspace = controller.workspace
+            let window = controller.window!
+            let pane = workspace.newTab(nil)
+            type(pane, "hello")
+            pane.textView.setSelectedRange(NSRange(location: 1, length: 2))
+            func expectDark(_ dark: Bool, _ message: String) {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                expectEqual([workspace.theme.isDark, pane.theme.isDark, workspace.viewMenuButton.theme.isDark],
+                            [dark, dark, dark], message)
+                for name in [window.effectiveAppearance, workspace.view.effectiveAppearance,
+                             workspace.viewMenuButton.effectiveAppearance].map(\.name) {
+                    expectEqual(name, dark ? .darkAqua : .aqua, message)
+                }
+                expectEqual(window.backgroundColor, workspace.theme.chrome, message)
+            }
+            expectDark(false, "at first")
+            system(true)
+            expectDark(true, "system goes dark")
+            system(false)
+            expectDark(false, "and light again")
+            settings.themePreference = .dark
+            expectDark(true, "dark on a light system")
+            settings.themePreference = .system
+            expectDark(false, "back to system")
+            system(true)
+            settings.themePreference = .light
+            expectDark(false, "light on a dark system")
+            system(false)
+            system(true)
+            expectDark(false, "fixed, whatever the system does")
+            settings.themePreference = .system
+            expectDark(true, "back to a dark system")
+            expectEqual(pane.textView.string, "hello")
+            expectEqual(pane.textView.selectedRange(), NSRange(location: 1, length: 2))
+            workspace.windowDidClose()
+        }
+    }
+}
+
 func saveSafetyTests() {
     draftSafetyTests()
     conflictTests()
     fidelityTests()
+    admissionTests()
+    linkTests()
+    disappearanceTests()
+    workspaceTests()
 }

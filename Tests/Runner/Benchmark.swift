@@ -94,6 +94,7 @@ private func benchmarkInjection() {
 }
 
 func runBenchmark() {
+    setvbuf(stdout, nil, _IOLBF, 0)
     let language = Languages.named("swift")!
     let lineTarget = 60_000
     let source = syntheticSource(lines: lineTarget)
@@ -189,6 +190,7 @@ func runBenchmark() {
 
     benchmarkInjection()
     benchmarkEditing()
+    benchmarkFiles()
 }
 
 /// What a large document costs while it is being worked on: opening it, typing
@@ -236,5 +238,80 @@ private func benchmarkEditing() {
         let save = elapsedMilliseconds { _ = try? pane.save() }
         print(String(format: "  %@ open %7.1f ms   key %6.2f ms median, %6.2f worst   save %6.1f ms",
                      name.padding(toLength: 28, withPad: " ", startingAt: 0), open, keys[10], keys[19], save))
+    }
+}
+
+/// Memory charged to this process, in megabytes.
+private func footprint() -> Double {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    _ = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return Double(info.phys_footprint) / 1_048_576
+}
+
+/// What each thing that reads or writes the whole file holds up the interface
+/// for, by size of file. All of it happens on the main thread.
+private func benchmarkFiles() {
+    print("\nBenchmark — whole files, main thread (ms)")
+    print("                              open   jump    key  worst    end   save  check  memory")
+    let kinds: [(String, String, [Int])] = [
+        ("code.swift", "    func handle(_ value: Int) -> String { return \"\\(value)\" } // note\n", [1, 10, 50]),
+        ("plain.txt", "The quick brown fox jumps over the lazy dog, and then does it again.\n", [1, 10, 50]),
+        ("directions.txt", "Some words in English here.\nשלום עולם, שורה בעברית.\n", [1, 5, 10]),
+        ("endings.txt", "A line that ends one way.\r\nA line that ends another.\n", [1, 10, 50]),
+        ("minified.js", "function a(b){return b+1};var c=a(2);", [1])
+    ]
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("jot-bench-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for (name, unit, sizes) in kinds {
+        for size in sizes {
+            autoreleasepool {
+                let file = folder.appendingPathComponent(name)
+                let line = Data(unit.utf8)
+                var data = Data(capacity: size << 20)
+                while data.count < size << 20 { data.append(line) }
+                try? data.write(to: file)
+                data = Data()
+
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+                                      styleMask: [.titled], backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                let pane = EditorPane(theme: .dark)
+                window.contentView?.addSubview(pane)
+                pane.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
+                pane.layoutSubtreeIfNeeded()
+
+                let before = footprint()
+                let open = elapsedMilliseconds { try? pane.loadDocument(from: file) }
+                let memory = footprint() - before
+                let length = pane.storage.length
+                let middle = (pane.storage.string as NSString)
+                    .lineRange(for: NSRange(location: length / 2, length: 0)).location
+                let jump = elapsedMilliseconds {
+                    pane.textView.setSelectedRange(NSRange(location: middle, length: 0))
+                    pane.textView.scrollRangeToVisible(NSRange(location: middle, length: 0))
+                }
+                let keys = (0..<(name == "minified.js" ? 3 : 12)).map { _ in
+                    elapsedMilliseconds {
+                        pane.textView.insertText("x", replacementRange: pane.textView.selectedRange())
+                    }
+                }.sorted()
+                let end = elapsedMilliseconds {
+                    pane.textView.scrollRangeToVisible(NSRange(location: pane.storage.length, length: 0))
+                    pane.highlightVisible()
+                }
+                let save = elapsedMilliseconds { _ = try? pane.save() }
+                let check = elapsedMilliseconds { pane.checkDisk() }
+                print(String(format: "  %@ %3d MB  %6.0f %6.0f %6.1f %6.1f %6.0f %6.0f %6.0f  %4.0f MB",
+                             name.padding(toLength: 15, withPad: " ", startingAt: 0), size,
+                             open, jump, keys[keys.count / 2], keys[keys.count - 1], end, save, check, memory))
+                pane.retire()
+            }
+        }
     }
 }
