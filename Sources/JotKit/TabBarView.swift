@@ -15,6 +15,8 @@ struct TabItem {
 protocol TabBarViewDelegate: AnyObject {
     func tabBar(_ bar: TabBarView, didSelectTabAt index: Int)
     func tabBar(_ bar: TabBarView, didCloseTabAt index: Int)
+    /// Closes the tab only if that takes no question. Returns whether it did.
+    func tabBar(_ bar: TabBarView, closeQuietlyTabAt index: Int) -> Bool
     func tabBar(_ bar: TabBarView, didRequestCopyPathAt index: Int)
     func tabBar(_ bar: TabBarView, didRequestRevealAt index: Int)
     func tabBar(_ bar: TabBarView, didRequestSaveAsAt index: Int)
@@ -30,6 +32,7 @@ final class TabBarView: NSView {
         didSet {
             layoutTabs()
             if items.count != oldValue.count { revealSelectedTab() }
+            updateListMenu()
             needsDisplay = true
         }
     }
@@ -37,6 +40,7 @@ final class TabBarView: NSView {
     var selectedIndex = 0 {
         didSet {
             if selectedIndex != oldValue { revealSelectedTab() }
+            updateListMenu()
             needsDisplay = true
         }
     }
@@ -60,6 +64,8 @@ final class TabBarView: NSView {
     private var hoverIsClose = false
     private var hoverPlus = false
     private var hoverOverflow = false
+    /// The tab list while it is open, kept in step with the tabs.
+    private weak var listMenu: NSMenu?
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -335,36 +341,50 @@ final class TabBarView: NSView {
         return frames.firstIndex { $0.contains(point) }
     }
 
-    /// Every tab by name, each with the close button it has in the strip.
+    /// Every tab by name, each with the close button it has in the strip. It
+    /// stays open through clicks, until dismissed like any other menu.
     func overflowMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for (index, item) in items.enumerated() {
-            let entry = NSMenuItem(title: item.title, action: #selector(selectFromMenu(_:)), keyEquivalent: "")
-            entry.target = self
-            entry.tag = index
-            entry.state = index == selectedIndex ? .on : .off
-            entry.toolTip = item.tooltip
-            entry.view = TabMenuRow(item: item, isSelected: index == selectedIndex, bar: self,
-                                    select: { [weak self] in
-                guard let self else { return }
-                self.delegate?.tabBar(self, didSelectTabAt: index)
-            }, close: { [weak self] in self?.closeFromMenu(index) })
-            menu.addItem(entry)
-        }
+        listMenu = menu
+        updateListMenu()
         return menu
     }
 
-    @objc private func selectFromMenu(_ sender: NSMenuItem) {
-        delegate?.tabBar(self, didSelectTabAt: sender.tag)
+    private func updateListMenu() {
+        guard let menu = listMenu else { return }
+        while menu.items.count > items.count { menu.removeItem(at: menu.items.count - 1) }
+        while menu.items.count < items.count {
+            let entry = NSMenuItem()
+            entry.view = TabMenuRow(bar: self)
+            menu.addItem(entry)
+        }
+        for (index, entry) in menu.items.enumerated() {
+            entry.title = items[index].title
+            entry.tag = index
+            entry.state = index == selectedIndex ? .on : .off
+            (entry.view as? TabMenuRow)?.show(items[index], at: index, isSelected: index == selectedIndex)
+        }
     }
 
-    /// Runs once the menu is out of the way, since closing may have a question
-    /// to ask. The menu then comes back, so several can be closed in a row.
-    private func closeFromMenu(_ index: Int) {
-        let count = items.count
-        delegate?.tabBar(self, didCloseTabAt: index)
-        if items.count < count, window != nil { showOverflowMenu() }
+    fileprivate func selectFromList(_ index: Int) {
+        guard items.indices.contains(index) else { return }
+        delegate?.tabBar(self, didSelectTabAt: index)
+    }
+
+    /// A question cannot be answered from under an open menu, so only then does
+    /// the list give way.
+    fileprivate func closeFromList(_ index: Int) {
+        guard items.indices.contains(index),
+              delegate?.tabBar(self, closeQuietlyTabAt: index) == false else { return }
+        listMenu?.cancelTracking()
+        DispatchQueue.main.async { [weak self] in
+            // Common modes include the menu's own; wait for it to be gone.
+            RunLoop.main.perform(inModes: [.default]) {
+                guard let self, self.items.indices.contains(index) else { return }
+                self.delegate?.tabBar(self, didCloseTabAt: index)
+            }
+        }
     }
 
     private func showOverflowMenu() {
@@ -506,31 +526,32 @@ extension TabBarView: NSViewToolTipOwner {
 /// A tab in the list of all of them: click to go to it, or on its button to
 /// close it.
 final class TabMenuRow: NSView {
-    private let item: TabItem
-    private let isSelected: Bool
-    private let bar: TabBarView
-    private let select: () -> Void
-    private let close: () -> Void
+    private var item = TabItem(title: "", isDirty: false, tooltip: "", url: nil)
+    private var index = 0
+    private var isSelected = false
+    private unowned let bar: TabBarView
     private var hoverIsClose = false
 
     static let size = NSSize(width: 280, height: 24)
 
-    init(item: TabItem, isSelected: Bool, bar: TabBarView,
-         select: @escaping () -> Void, close: @escaping () -> Void) {
-        self.item = item
-        self.isSelected = isSelected
+    init(bar: TabBarView) {
         self.bar = bar
-        self.select = select
-        self.close = close
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         autoresizingMask = .width
         setAccessibilityElement(true)
         setAccessibilityRole(.menuItem)
+    }
+
+    func show(_ item: TabItem, at index: Int, isSelected: Bool) {
+        self.item = item
+        self.index = index
+        self.isSelected = isSelected
+        toolTip = item.tooltip
         setAccessibilityLabel(item.isDirty ? "\(item.title), edited" : item.title)
         setAccessibilityCustomActions([
-            NSAccessibilityCustomAction(name: closeLabel) { [weak self] in self?.perform(close); return true }
+            NSAccessibilityCustomAction(name: closeLabel) { [weak self] in self?.act(closing: true); return true }
         ])
-        toolTip = item.tooltip
+        needsDisplay = true
     }
 
     @available(*, unavailable)
@@ -591,19 +612,18 @@ final class TabMenuRow: NSView {
     }
 
     func click(at point: NSPoint) {
-        perform(closeRect.insetBy(dx: -3, dy: -3).contains(point) ? close : select)
+        act(closing: closeRect.insetBy(dx: -3, dy: -3).contains(point))
     }
 
     override func accessibilityPerformPress() -> Bool {
-        perform(select)
+        act(closing: false)
         return true
     }
 
-    /// After the menu has finished closing.
-    private func perform(_ action: @escaping () -> Void) {
-        guard let menu = enclosingMenuItem?.menu else { return }
-        menu.cancelTracking()
-        DispatchQueue.main.async(execute: action)
+    /// On the next turn, as closing may remove this very row.
+    private func act(closing: Bool) {
+        let (bar, index) = (bar, index)
+        DispatchQueue.main.async { closing ? bar.closeFromList(index) : bar.selectFromList(index) }
     }
 }
 

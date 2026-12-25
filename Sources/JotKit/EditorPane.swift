@@ -674,6 +674,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         let check = DispatchWorkItem { [weak self] in
             // A question waits until the user is here and not answering another.
             let isBusy = NSApplication.shared.modalWindow != nil
+                || RunLoop.main.currentMode == .eventTracking   // a menu is open
             self?.checkDisk(canAsk: NSApplication.shared.isActive && !isBusy)
             if isBusy { self?.scheduleDiskCheck(after: 1) }
         }

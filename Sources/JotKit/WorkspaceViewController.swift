@@ -269,8 +269,10 @@ final class WorkspaceViewController: NSViewController,
         select(index: 0)
     }
 
-    func closeTab(at index: Int) {
-        guard panes.indices.contains(index) else { return }
+    /// Closes the tab if nothing would be lost by it. Returns false, with the
+    /// tab still there, if the user has to be asked.
+    func closeTabQuietly(at index: Int) -> Bool {
+        guard panes.indices.contains(index) else { return true }
         let pane = panes[index]
         // A file document with autosave on is written here rather than
         // prompting about changes that were a second away from being saved.
@@ -279,11 +281,14 @@ final class WorkspaceViewController: NSViewController,
         // there is nothing to ask. The prompt is left for text that closing
         // would really lose: a file edited with autosave off or failing, or a
         // document the Trash would not take.
-        guard pane.isDirty, !pane.trashDraft() else {
-            forceClose(pane: pane)
-            return
-        }
+        guard !pane.isDirty || pane.trashDraft() else { return false }
+        forceClose(pane: pane)
+        return true
+    }
 
+    func closeTab(at index: Int) {
+        guard !closeTabQuietly(at: index) else { return }
+        let pane = panes[index]
         select(index: index)
         let isDraft = pane.url == nil
         let prompt = Prompt(
@@ -647,6 +652,10 @@ final class WorkspaceViewController: NSViewController,
 
     func tabBar(_ bar: TabBarView, didCloseTabAt index: Int) {
         closeTab(at: index)
+    }
+
+    func tabBar(_ bar: TabBarView, closeQuietlyTabAt index: Int) -> Bool {
+        closeTabQuietly(at: index)
     }
 
     func tabBar(_ bar: TabBarView, didRequestCopyPathAt index: Int) {

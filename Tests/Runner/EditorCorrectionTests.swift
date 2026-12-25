@@ -300,11 +300,12 @@ func editorCorrectionTests() {
                 .appendingPathComponent("jot-rows-\(UUID().uuidString)")) }
             workspace.panes.forEach { $0.draftStore.moveToTrash = { try FileManager.default.removeItem(at: $0) } }
             let bar = workspace.view.subviews.compactMap { $0 as? TabBarView }.first!
+            // One menu throughout: it stays open and follows along.
+            let menu = bar.overflowMenu()
             func click(_ index: Int, close: Bool) {
-                let menu = bar.overflowMenu()
                 let row = menu.items[index].view as! TabMenuRow
                 row.click(at: close ? NSPoint(x: row.closeRect.midX, y: row.closeRect.midY) : NSPoint(x: 60, y: 12))
-                // The action runs once the menu has closed, on a later turn.
+                // The action runs on a later turn.
                 var isDone = false
                 DispatchQueue.main.async { isDone = true }
                 let deadline = Date().addingTimeInterval(3)
@@ -314,9 +315,19 @@ func editorCorrectionTests() {
             }
             click(0, close: false)
             expectEqual(workspace.selectedIndex, 0)
+            expectEqual(menu.items.map(\.state), [.on, .off, .off], "the tick moves")
             expectEqual(workspace.panes.count, 3)
             click(1, close: true)
             expectEqual(workspace.panes.map(\.textView.string), ["a", "c"])
+            expectEqual(menu.items.count, 2)
+            click(1, close: true)
+            expectEqual(workspace.panes.map(\.textView.string), ["a"], "the rows act on where they are now")
+
+            workspace.panes[0].draftStore.moveToTrash = { _ in throw CocoaError(.fileWriteNoPermission) }
+            var asked = 0
+            workspace.dialogs.ask = { _, _ in asked += 1; return .cancel }
+            expectFalse(workspace.closeTabQuietly(at: 0), "this one needs asking about")
+            expectEqual([asked, workspace.panes.count], [0, 1])
             workspace.panes.forEach { $0.retire() }
         }
 
