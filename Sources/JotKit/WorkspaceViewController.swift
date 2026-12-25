@@ -585,7 +585,7 @@ final class WorkspaceViewController: NSViewController,
     }
 
     @objc func resetFontSize(_ sender: Any?) {
-        Settings.shared.fontSize = 13
+        Settings.shared.fontSize = Settings.defaultFontSize
     }
 
     @objc func toggleWrapsLines(_ sender: Any?) {

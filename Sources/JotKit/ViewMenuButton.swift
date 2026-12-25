@@ -1,6 +1,6 @@
 import AppKit
 
-/// The View menu again, as a dropdown at the right-hand end of the titlebar.
+/// The View menu in a more compact form, as a dropdown at the right-hand end of the titlebar.
 final class ViewMenuButton: NSButton {
 
     static let preferredSize = NSSize(width: 38, height: 28)
@@ -18,9 +18,9 @@ final class ViewMenuButton: NSButton {
         super.init(frame: NSRect(origin: .zero, size: Self.preferredSize))
         isBordered = false
         imagePosition = .imageOnly
-        image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "View")
+        image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "View")
         toolTip = "View"
-        menu = MenuBuilder.viewMenu()
+        menu = MenuBuilder.compactViewMenu()
         target = self
         action = #selector(showMenu(_:))
         sendAction(on: .leftMouseDown)
@@ -37,5 +37,82 @@ final class ViewMenuButton: NSButton {
         let x = bounds.maxX - menu.size.width
         let y = isFlipped ? bounds.maxY + 4 : bounds.minY - 4
         menu.popUp(positioning: nil, at: NSPoint(x: x, y: y), in: self)
+    }
+}
+
+/// A row of the dropdown holding a segmented control, for options that would
+/// otherwise take an item each. Clicking one leaves the menu open, so the
+/// effect can be seen and adjusted.
+final class ViewMenuRow: NSView {
+
+    let control: NSSegmentedControl
+    private let update: (NSSegmentedControl) -> Void
+    private let pick: (Int) -> Void
+
+    private init(title: String, segments: [(label: String, toolTip: String)],
+                 tracking: NSSegmentedControl.SwitchTracking,
+                 update: @escaping (NSSegmentedControl) -> Void,
+                 pick: @escaping (Int) -> Void) {
+        control = NSSegmentedControl(labels: segments.map(\.label), trackingMode: tracking,
+                                     target: nil, action: nil)
+        self.update = update
+        self.pick = pick
+        super.init(frame: NSRect(x: 0, y: 0, width: 280, height: 32))
+        autoresizingMask = .width
+
+        control.target = self
+        control.action = #selector(picked)
+        control.segmentDistribution = .fillEqually
+        control.setAccessibilityLabel(title)
+        for (index, segment) in segments.enumerated() {
+            control.setToolTip(segment.toolTip, forSegment: index)
+        }
+        let label = NSTextField(labelWithString: title)
+        label.font = .menuFont(ofSize: 0)
+        for view in [label, control] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            // In line with the titles of the items below.
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            control.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            control.centerYAnchor.constraint(equalTo: centerYAnchor),
+            control.widthAnchor.constraint(equalToConstant: 170)
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+                                               name: .jotSettingsChanged, object: nil)
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    @objc private func refresh() { update(control) }
+    @objc private func picked() { pick(control.selectedSegment) }
+
+    static func theme() -> ViewMenuRow {
+        let choices: [ThemePreference] = [.system, .light, .dark]
+        return ViewMenuRow(
+            title: "Theme",
+            segments: choices.map { ($0.name, $0 == .system ? "Match the system" : $0.name) },
+            tracking: .selectOne,
+            update: { $0.selectedSegment = choices.firstIndex(of: Settings.shared.themePreference) ?? 0 },
+            pick: { Settings.shared.themePreference = choices[$0] })
+    }
+
+    /// Smaller, the current size, and larger. Clicking the size resets it.
+    static func fontSize() -> ViewMenuRow {
+        ViewMenuRow(
+            title: "Font Size",
+            segments: [("−", "Decrease (⌘−)"), ("", "Reset (⌘0)"), ("+", "Increase (⌘+)")],
+            tracking: .momentary,
+            update: { $0.setLabel("\(Int(Settings.shared.fontSize))", forSegment: 1) },
+            pick: { segment in
+                let settings = Settings.shared
+                settings.fontSize = segment == 1 ? Settings.defaultFontSize
+                    : settings.fontSize + (segment == 0 ? -1 : 1)
+            })
     }
 }

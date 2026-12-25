@@ -168,19 +168,36 @@ enum MenuBuilder {
 
     // MARK: - View
 
-    /// Built anew for each caller: the menu bar has one, and so does the
-    /// titlebar of every window.
-    static func viewMenu() -> NSMenu {
+    /// For the titlebar of each window: theme and font size in a row apiece,
+    /// then the rest of the View menu. The menu bar keeps an item for each, as
+    /// that is where their shortcuts come from.
+    static func compactViewMenu() -> NSMenu {
+        let menu = NSMenu(title: "View")
+        for (title, row) in [("Theme", ViewMenuRow.theme()), ("Font Size", ViewMenuRow.fontSize())] {
+            let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            entry.view = row
+            menu.addItem(entry)
+        }
+        menu.addItem(.separator())
+        addDisplayOptions(to: menu)
+        return menu
+    }
+
+    private static func addDisplayOptions(to menu: NSMenu) {
+        menu.addItem(item("Wrap Lines", #selector(WorkspaceViewController.toggleWrapsLines(_:)), "w", [.command, .option]))
+        menu.addItem(item("Line Numbers", #selector(WorkspaceViewController.toggleLineNumbers(_:))))
+        menu.addItem(item("Status Bar", #selector(WorkspaceViewController.toggleStatusBar(_:))))
+        menu.addItem(item("Show Invisible Marks", #selector(WorkspaceViewController.toggleInvisibleMarks(_:))))
+    }
+
+    private static func viewMenu() -> NSMenu {
         let menu = NSMenu(title: "View")
 
         menu.addItem(item("Increase Font Size", #selector(WorkspaceViewController.increaseFontSize(_:)), "+"))
         menu.addItem(item("Decrease Font Size", #selector(WorkspaceViewController.decreaseFontSize(_:)), "-"))
         menu.addItem(item("Reset Font Size", #selector(WorkspaceViewController.resetFontSize(_:)), "0"))
         menu.addItem(.separator())
-        menu.addItem(item("Wrap Lines", #selector(WorkspaceViewController.toggleWrapsLines(_:)), "w", [.command, .option]))
-        menu.addItem(item("Line Numbers", #selector(WorkspaceViewController.toggleLineNumbers(_:))))
-        menu.addItem(item("Status Bar", #selector(WorkspaceViewController.toggleStatusBar(_:))))
-        menu.addItem(item("Show Invisible Marks", #selector(WorkspaceViewController.toggleInvisibleMarks(_:))))
+        addDisplayOptions(to: menu)
         menu.addItem(.separator())
 
         let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")

@@ -23,12 +23,13 @@ enum ThemePreference: String, CaseIterable {
 final class Settings {
 
     static let shared = Settings()
+    static let defaultFontSize: CGFloat = 13
 
     private let defaults = UserDefaults.standard
 
     private init() {
         defaults.register(defaults: [
-            "fontSize": 13.0,
+            "fontSize": Double(Self.defaultFontSize),
             "theme": ThemePreference.system.rawValue,
             "wrapsLines": false,
             "showsLineNumbers": true,

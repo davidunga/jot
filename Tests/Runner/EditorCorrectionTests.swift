@@ -304,7 +304,13 @@ func editorCorrectionTests() {
                 let menu = bar.overflowMenu()
                 let row = menu.items[index].view as! TabMenuRow
                 row.click(at: close ? NSPoint(x: row.closeRect.midX, y: row.closeRect.midY) : NSPoint(x: 60, y: 12))
-                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                // The action runs once the menu has closed, on a later turn.
+                var isDone = false
+                DispatchQueue.main.async { isDone = true }
+                let deadline = Date().addingTimeInterval(3)
+                while !isDone, Date() < deadline {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+                }
             }
             click(0, close: false)
             expectEqual(workspace.selectedIndex, 0)
