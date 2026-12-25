@@ -2,9 +2,9 @@ import Foundation
 
 /// On-disk home for documents the user has never saved.
 ///
-/// An untitled tab is mirrored here a couple of seconds after each edit, so
-/// quitting Edt — or losing it to a crash — costs nothing: the drafts come back
-/// as untitled tabs on the next launch, still marked unsaved. Text and metadata
+/// An untitled tab is mirrored here a couple of seconds after each edit, and on
+/// quitting: the drafts come back as untitled tabs on the next launch, still
+/// marked unsaved. A crash can cost whatever was typed since the last write. Text and metadata
 /// live in separate files so the text stays a plain, readable `.txt`; if Edt
 /// ever fails to restore a draft the user can still open the folder and find
 /// their words.

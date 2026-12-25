@@ -108,9 +108,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         Text editor · unga
 
         Syntax highlighting, tabs, and first-class \
-        right-to-left support — per-paragraph direction resolution, \
-        a mirrored interface, and visible markers for invisible \
-        bidirectional control characters.
+        right-to-left support — per-paragraph writing direction, \
+        a direction-aware line-number gutter, and visible markers \
+        for invisible bidirectional control characters.
         """
         alert.addButton(withTitle: "OK")
         alert.runModal()
