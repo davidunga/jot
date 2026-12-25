@@ -10,7 +10,8 @@ import Foundation
 /// their words.
 final class DraftStore {
 
-    static let shared = DraftStore(directory: DraftStore.defaultDirectory)
+    /// Replaced by the test runner, so that no test can reach the user's drafts.
+    static var shared = DraftStore(directory: DraftStore.defaultDirectory)
 
     struct Draft {
         var id: UUID
