@@ -111,6 +111,70 @@ func editorCorrectionTests() {
             expectEqual(directions(sample), [.rightToLeft, .leftToRight], "gone with the text it was on")
         }
 
+        test("paragraphs without letters follow when the document turns") {
+            let sample = pane("12.\nabc\n\n34!\nשלום\nenglish\n56\n")
+            let auto: [NSWritingDirection] = [.leftToRight, .leftToRight, .leftToRight, .leftToRight,
+                                              .rightToLeft, .leftToRight, .leftToRight]
+            let turned: [NSWritingDirection] = [.rightToLeft, .rightToLeft, .rightToLeft, .rightToLeft,
+                                                .rightToLeft, .leftToRight, .leftToRight]
+            caret(sample, (sample.storage.string as NSString).range(of: "56").location)
+            sample.setParagraphDirection(.ltr)
+            expectEqual(directions(sample), auto)
+
+            caret(sample, 4, 3)
+            sample.textView.insertText("אבג", replacementRange: sample.textView.selectedRange())
+            expectEqual(directions(sample), turned, "all but the one set by hand")
+            expectTrue(sample.gutter.isTrailing)
+            expectEqual(sample.textView.selectedRange(), NSRange(location: 7, length: 0))
+            expectEqual(sample.storage.string, "12.\nאבג\n\n34!\nשלום\nenglish\n56\n")
+
+            sample.textView.undoManager?.undo()
+            expectEqual(directions(sample), auto)
+            expectFalse(sample.gutter.isTrailing)
+            sample.textView.undoManager?.redo()
+            expectEqual(directions(sample), turned)
+            sample.directionMode = .forceLTR
+            expectTrue(directions(sample).allSatisfy { $0 == .leftToRight })
+        }
+
+        test("an empty last line takes the document's new direction") {
+            let sample = pane("abc\n")
+            caret(sample, 0, 3)
+            sample.textView.insertText("אבג\n", replacementRange: sample.textView.selectedRange())
+            caret(sample, sample.storage.length)
+            type(sample, "1")
+            expectEqual(directions(sample).last, .rightToLeft)
+        }
+
+        test("a direction set by hand does not travel with the caret") {
+            let sample = pane("12\n34\n")
+            caret(sample, 0)
+            sample.setParagraphDirection(.rtl)
+            caret(sample, 4)
+            type(sample, "5")
+            expectEqual(directions(sample), [.rightToLeft, .leftToRight])
+            expectTrue(sample.paragraphDirection == nil)
+        }
+
+        test("an empty document is typed in its own direction") {
+            for (mode, expected) in [(DirectionMode.forceRTL, NSWritingDirection.rightToLeft), (.forceLTR, .leftToRight)] {
+                let sample = pane()
+                sample.directionMode = mode
+                type(sample, "12\n3")
+                expectEqual(directions(sample), [expected, expected])
+            }
+        }
+
+        test("fonts settled in pieces are the ones AppKit would choose") {
+            let text = "abc שלום 1\nمرحبا 日本 🎉\n\n(שלום)\n"
+            let sample = pane(text)
+            let plain = NSTextStorage(string: text, attributes: [.font: EditorFont.monospaced(size: Settings.shared.fontSize)])
+            for index in 0..<text.utf16.count {
+                expectEqual(sample.storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont,
+                            plain.attribute(.font, at: index, effectiveRange: nil) as? NSFont, "\(index)")
+            }
+        }
+
         test("natural returns a paragraph to following its text") {
             let sample = pane("שלום\nabc")
             caret(sample, 0)
