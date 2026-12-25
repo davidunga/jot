@@ -18,7 +18,7 @@ final class ViewMenuButton: NSButton {
         super.init(frame: NSRect(origin: .zero, size: Self.preferredSize))
         isBordered = false
         imagePosition = .imageOnly
-        image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "View")
+        image = Self.sliders
         toolTip = "View"
         menu = MenuBuilder.compactViewMenu()
         target = self
@@ -28,6 +28,31 @@ final class ViewMenuButton: NSButton {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
+
+    /// Two sliders. The system's plain symbol has three, which is busy at this
+    /// size; this one is drawn to match its weight.
+    private static let sliders: NSImage = {
+        let image = NSImage(size: NSSize(width: 15, height: 11), flipped: false) { _ in
+            let radius: CGFloat = 2
+            let path = NSBezierPath()
+            for (y, knob) in [(8.5, 10.5), (2.5, 4.5)] as [(CGFloat, CGFloat)] {
+                path.move(to: NSPoint(x: 0.75, y: y))
+                path.line(to: NSPoint(x: knob - radius, y: y))
+                path.move(to: NSPoint(x: knob + radius, y: y))
+                path.line(to: NSPoint(x: 14.25, y: y))
+                path.appendOval(in: NSRect(x: knob - radius, y: y - radius,
+                                           width: radius * 2, height: radius * 2))
+            }
+            path.lineWidth = 1.2
+            path.lineCapStyle = .round
+            NSColor.black.setStroke()
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "View"
+        return image
+    }()
 
     /// The items have no target, as in the menu bar, so they reach the
     /// workspace of this window through the responder chain.
