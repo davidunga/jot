@@ -49,11 +49,11 @@ final class ViewMenuRow: NSView {
     private let update: (NSSegmentedControl) -> Void
     private let pick: (Int) -> Void
 
-    private init(title: String, segments: [(label: String, toolTip: String)],
+    private init(title: String, segments: [(image: NSImage?, toolTip: String)],
                  tracking: NSSegmentedControl.SwitchTracking,
                  update: @escaping (NSSegmentedControl) -> Void,
                  pick: @escaping (Int) -> Void) {
-        control = NSSegmentedControl(labels: segments.map(\.label), trackingMode: tracking,
+        control = NSSegmentedControl(images: segments.map { $0.image ?? NSImage() }, trackingMode: tracking,
                                      target: nil, action: nil)
         self.update = update
         self.pick = pick
@@ -96,23 +96,48 @@ final class ViewMenuRow: NSView {
         let choices: [ThemePreference] = [.system, .light, .dark]
         return ViewMenuRow(
             title: "Theme",
-            segments: choices.map { ($0.name, $0 == .system ? "Match the system" : $0.name) },
+            segments: zip(choices, ["circle.lefthalf.filled", "sun.max", "moon"]).map { choice, symbol in
+                (NSImage(systemSymbolName: symbol, accessibilityDescription: choice.name),
+                 choice == .system ? "Match the system" : choice.name)
+            },
             tracking: .selectOne,
             update: { $0.selectedSegment = choices.firstIndex(of: Settings.shared.themePreference) ?? 0 },
             pick: { Settings.shared.themePreference = choices[$0] })
     }
 
-    /// Smaller, the current size, and larger. Clicking the size resets it.
+    /// Smaller, reset and larger, each shown as its shortcut.
     static func fontSize() -> ViewMenuRow {
         ViewMenuRow(
             title: "Font Size",
-            segments: [("−", "Decrease (⌘−)"), ("", "Reset (⌘0)"), ("+", "Increase (⌘+)")],
+            segments: [(shortcut("−", "Decrease"), "Decrease"), (shortcut("0", "Reset"), "Reset"),
+                       (shortcut("+", "Increase"), "Increase")],
             tracking: .momentary,
-            update: { $0.setLabel("\(Int(Settings.shared.fontSize))", forSegment: 1) },
+            update: { _ in },
             pick: { segment in
                 let settings = Settings.shared
                 settings.fontSize = segment == 1 ? Settings.defaultFontSize
                     : settings.fontSize + (segment == 0 ? -1 : 1)
             })
+    }
+
+    /// The key with a small, faint ⌘ before it. A segment's own label has a
+    /// single style, so this is drawn; as a template it still takes the
+    /// control's colours.
+    private static func shortcut(_ key: String, _ description: String) -> NSImage {
+        let text = NSMutableAttributedString(string: "⌘", attributes: [
+            .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.black.withAlphaComponent(0.45),
+            .baselineOffset: 1
+        ])
+        text.append(NSAttributedString(string: "\u{2009}" + key, attributes: [
+            .font: NSFont.systemFont(ofSize: 14, weight: .medium), .foregroundColor: NSColor.black
+        ]))
+        let size = text.size()
+        let image = NSImage(size: NSSize(width: ceil(size.width), height: ceil(size.height)), flipped: false) {
+            text.draw(in: $0)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = description
+        return image
     }
 }

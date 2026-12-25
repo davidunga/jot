@@ -96,7 +96,12 @@ func menuTests() {
             Settings.shared.fontSize = 15
             click(sizeRow, 2)
             expectEqual(Settings.shared.fontSize, 16)
-            expectEqual(sizeRow.control.label(forSegment: 1), "16")
+            for row in [themeRow, sizeRow] {
+                for segment in 0..<3 {
+                    expectFalse(row.control.image(forSegment: segment)?.accessibilityDescription?.isEmpty ?? true,
+                                "every icon has a name for VoiceOver")
+                }
+            }
             click(sizeRow, 0)
             expectEqual(Settings.shared.fontSize, 15)
             click(sizeRow, 1)
