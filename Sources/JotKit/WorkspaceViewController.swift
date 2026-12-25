@@ -318,6 +318,7 @@ final class WorkspaceViewController: NSViewController,
     func closeTabQuietly(at index: Int) -> Bool {
         guard panes.indices.contains(index) else { return true }
         let pane = panes[index]
+        pane.noticeIfFileIsGone()
         // A file document with autosave on is written here rather than
         // prompting about changes that were a second away from being saved.
         pane.flushAutosave(quietly: true)
@@ -387,7 +388,10 @@ final class WorkspaceViewController: NSViewController,
     /// Nothing is discarded until every question is answered, so cancelling at
     /// the last one still keeps the first.
     static func prepareToClose(_ workspaces: [WorkspaceViewController]) -> Bool {
-        for pane in workspaces.flatMap(\.panes) { pane.flushAutosave(quietly: true) }
+        for pane in workspaces.flatMap(\.panes) {
+            pane.noticeIfFileIsGone()
+            pane.flushAutosave(quietly: true)
+        }
 
         var discarded: [EditorPane] = []
         for workspace in workspaces {
@@ -464,10 +468,9 @@ final class WorkspaceViewController: NSViewController,
             consent = SaveConsent(utf8: consent.utf8)
             return destination != nil
         }
-        if forcingPanel || pane.url == nil {
-            guard choose(pane.title) else { return false }
-        }
+        if forcingPanel, !choose(pane.title) { return false }
         while true {
+            if pane.url == nil, destination == nil, !choose("Untitled") { return false }
             do {
                 // Taken down right after the panel, which has asked about
                 // replacing whatever is there.
@@ -478,6 +481,9 @@ final class WorkspaceViewController: NSViewController,
                 NSDocumentController.shared.noteNewRecentDocumentURL(saved)
                 refreshChrome()
                 return true
+            } catch SaveProblem.missing {
+                // Either the document follows its file, or it is untitled now.
+                pane.fileIsGone()
             } catch let problem as SaveProblem {
                 switch dialogs.ask(prompt(for: problem, saving: pane), view.window) {
                 case .saveCopy:
@@ -487,8 +493,6 @@ final class WorkspaceViewController: NSViewController,
                     if problem == .notEncodable { consent.utf8 = true } else { consent.inexact = true }
                 case .throughLink:
                     consent.throughLink = true
-                case .recreate:
-                    consent.replacing = .absent
                 case .overwrite:
                     guard confirm("Replace the version on disk?",
                                   "The changes made outside this tab will be lost.",
@@ -534,9 +538,6 @@ final class WorkspaceViewController: NSViewController,
         case .changedOnDisk:
             return Prompt(title: "“\(pane.title)” has changed on disk.", detail: detail,
                           buttons: [copy, cancel, (.reload, "Reload…"), (.overwrite, "Replace…")])
-        case .missing:
-            return Prompt(title: "“\(pane.title)” is no longer there.", detail: detail,
-                          buttons: [copy, cancel, (.recreate, "Put It Back")])
         case .notEncodable:
             return Prompt(title: "“\(pane.title)” cannot be saved in its current encoding.",
                           detail: detail + " A copy will be saved as UTF-8.",
@@ -548,10 +549,7 @@ final class WorkspaceViewController: NSViewController,
             return Prompt(title: "That file is open in another tab.",
                           detail: "Close it there first, or save under another name.",
                           buttons: [(.saveCopy, "Choose Another Name…"), cancel])
-        case .redirected:
-            return Prompt(title: "“\(pane.title)” is no longer there.", detail: detail,
-                          buttons: [copy, cancel])
-        case .destinationChanged:
+        case .destinationChanged, .missing:
             return Prompt(title: "The file could not be saved there.", detail: detail,
                           buttons: [(.saveCopy, "Choose Again…"), cancel])
         case .link:
@@ -766,14 +764,6 @@ final class WorkspaceViewController: NSViewController,
 
     func editorPaneDidChangeSelection(_ pane: EditorPane) {
         statusBar.update(with: pane)
-    }
-
-    func editorPaneShouldLoadLargeFile(_ pane: EditorPane) -> Bool {
-        reveal(pane)
-        return dialogs.ask(Prompt(title: "Load the new version of “\(pane.title)”?",
-                                  detail: "The file has grown very large, or has a very long line. "
-                                      + "The tab keeps the version it has until you do.",
-                                  buttons: [(.cancel, "Not Now"), (.open, "Load")]), view.window) == .open
     }
 
     func editorPaneDidFindConflict(_ pane: EditorPane) {

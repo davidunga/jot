@@ -3,7 +3,7 @@ import AppKit
 /// A question about work that might be lost.
 struct Prompt {
     enum Choice {
-        case save, saveCopy, retry, overwrite, throughLink, recreate, reload, convert, discard, open, cancel
+        case save, saveCopy, retry, overwrite, throughLink, reload, convert, discard, open, cancel
 
         var isDestructive: Bool {
             switch self {

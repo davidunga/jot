@@ -412,9 +412,7 @@ private func conflictTests() {
                 pane.flushAutosave()
                 expectFalse(workspace.save(pane: pane, forcingPanel: false))
                 expectFalse(files.fileExists(atPath: target.path))
-                script.answers = [.recreate]
-                expectTrue(workspace.save(pane: pane, forcingPanel: false))
-                expectEqual(text(target), "new A")
+                expectEqual([pane.title, pane.textView.string], ["Untitled", "new A"])
             }
         }
 
@@ -720,28 +718,6 @@ private func admissionTests() {
             }
         }
 
-        test("a file replaced by something else does not reach the tab") {
-            for edited in [false, true] {
-                let target = file("keep me")
-                let script = Script()
-                let workspace = script.workspace(store(folder("drafts")))
-                workspace.open(url: target)
-                let pane = workspace.currentPane!
-                if edited { withAutosave(false) { type(pane, "x") } }
-                let binary = binaries[0].1
-                try? binary.write(to: target, options: .atomic)
-                script.answers = [.reload, .reload]
-                pane.checkDisk()
-                pane.checkDisk()
-                expectEqual(pane.textView.string, edited ? "xkeep me" : "keep me")
-                expectEqual([pane.isDirty, script.notices.count == 1], [edited, edited], "one report at most")
-                expectEqual(pane.fileState, .notText)
-                type(pane, "y")
-                pane.flushAutosave()
-                expectEqual(bytes(target), binary, "not written over")
-            }
-        }
-
         test("very large files and very long lines ask first") {
             let big = file("small")
             truncate(big.path, off_t(TextFile.largeSize + 1))
@@ -808,25 +784,6 @@ private func linkTests() {
             }
         }
 
-        test("a link put in the file's place is not followed or replaced") {
-            let (target, other) = (file("A"), file("A"))
-            let script = Script()
-            let workspace = script.workspace(store(folder("drafts")))
-            workspace.open(url: target)
-            let pane = workspace.currentPane!
-            try? files.removeItem(at: target)
-            try? files.createSymbolicLink(at: target, withDestinationURL: other)
-            pane.checkDisk()
-            expectEqual(pane.fileState, .replacedByLink)
-            type(pane, "x")
-            script.answers = [.cancel]
-            expectFalse(workspace.save(pane: pane, forcingPanel: false))
-            expectEqual(script.asked.last?.buttons.map(\.choice), [.saveCopy, .cancel])
-            pane.flushAutosave()
-            expectEqual(text(other), "A")
-            expectTrue(TextFile.isLink(target))
-        }
-
         test("a file moved away with a link left behind is followed") {
             let target = file("A")
             let moved = folder("dotfiles").appendingPathComponent("moved.txt")
@@ -879,99 +836,152 @@ private func linkTests() {
 }
 
 private func disappearanceTests() {
-    suite("Files that go missing") {
+    suite("Files that go") {
 
-        test("a file that goes is noted, and its return noticed") {
-            let target = file("A")
+        func setUp(_ text: String = "A", autosave: Bool = true,
+                   _ body: (URL, URL, Script, WorkspaceViewController, EditorPane) -> Void) {
+            let target = file(text)
+            let drafts = folder("drafts")
             let script = Script()
-            let workspace = script.workspace(store(folder("drafts")))
-            workspace.open(url: target)
-            let pane = workspace.currentPane!
-            try? files.removeItem(at: target)
-            wait { pane.fileState == .missing }
-            expectEqual(pane.fileState, .missing)
-            expectEqual([pane.textView.string, "\(pane.isDirty)"], ["A", "false"])
-            expectTrue(pane.toolTipText.hasSuffix("File is missing"))
-            try? Data("A".utf8).write(to: target)
-            wait { pane.fileState == .present }
-            expectEqual(pane.fileState, .present)
-
-            // The folder can go too.
-            let home = target.deletingLastPathComponent()
-            try? files.removeItem(at: home)
-            wait { pane.fileState == .missing }
-            try? files.createDirectory(at: home, withIntermediateDirectories: true)
-            try? Data("B".utf8).write(to: target)
-            wait { pane.textView.string == "B" }
-            expectEqual(pane.textView.string, "B")
-            expectEqual([script.asked.count, script.notices.count], [0, 0])
+            let workspace = script.workspace(store(drafts))
+            withAutosave(autosave) {
+                workspace.open(url: target)
+                body(target, drafts, script, workspace, workspace.currentPane!)
+            }
+            workspace.panes.forEach { $0.retire() }
+        }
+        func drafts(_ folder: URL) -> [String] {
+            ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension == "txt" }.compactMap(text)
         }
 
-        test("edits made while it was away are kept for the user to decide") {
-            withAutosave(false) {
-                let target = file("A")
-                let script = Script()
-                let workspace = script.workspace(store(folder("drafts")))
-                workspace.open(url: target)
-                let pane = workspace.currentPane!
+        test("a document whose file is deleted is an untitled one") {
+            for edited in [false, true] {
+                setUp { target, folder, script, workspace, pane in
+                    if edited { type(pane, "x") }
+                    try? files.removeItem(at: target)
+                    wait { pane.url == nil }
+                    let now = edited ? "xA" : "A"
+                    expectEqual([pane.title, pane.textView.string], ["Untitled", now])
+                    expectTrue(pane.isDirty && pane.url == nil)
+                    pane.flushAutosave()
+                    expectEqual(drafts(folder), [now], "backed up like any draft")
+                    type(pane, "y")
+                    pane.flushAutosave()
+                    expectFalse(files.fileExists(atPath: target.path), "never put back")
+                    try? Data("new".utf8).write(to: target)
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+                    pane.flushAutosave()
+                    expectEqual(text(target), "new", "a file there later is another matter")
+                    expectTrue(pane.url == nil)
+                    expectEqual([script.asked.count, script.notices.count], [0, 0])
+
+                    script.destinations = [target]
+                    try? files.removeItem(at: target)
+                    expectTrue(workspace.save(pane: pane, forcingPanel: false), "saving asks where")
+                    expectEqual(text(target), pane.textView.string)
+                    expectEqual([pane.title, drafts(folder).joined()], ["note.txt", ""])
+                }
+            }
+        }
+
+        test("closing right after the file goes still keeps the text") {
+            setUp { target, folder, script, workspace, pane in
+                var trashed: [String] = []
+                pane.draftStore.moveToTrash = { trashed.append(text($0) ?? ""); try files.removeItem(at: $0) }
+                try? files.removeItem(at: target)
+                expectTrue(workspace.closeTabQuietly(at: 0))
+                expectEqual(trashed, ["A"], "in the Trash, like an untitled document")
+            }
+            setUp { target, folder, script, workspace, pane in
+                try? files.removeItem(at: target)
+                expectTrue(WorkspaceViewController.prepareToClose([workspace]))
+                expectEqual(drafts(folder), ["A"], "back at the next launch")
+                expectEqual(script.asked.count, 0)
+            }
+        }
+
+        test("Save on a file that has just gone asks where to save") {
+            setUp(autosave: false) { target, _, script, workspace, pane in
                 type(pane, "x")
                 try? files.removeItem(at: target)
-                pane.checkDisk()
-                pane.checkDisk()
-                expectEqual(pane.fileState, .missing)
-                expectTrue(pane.isDirty)
+                expectFalse(workspace.save(pane: pane, forcingPanel: false), "no destination given")
+                expectTrue(pane.url == nil && script.asked.isEmpty)
                 expectFalse(files.fileExists(atPath: target.path))
-                try? Data("B".utf8).write(to: target)
-                pane.checkDisk()
-                expectEqual(script.asked.map(\.title), ["“note.txt” has changed on disk."])
-                expectEqual([text(target), pane.textView.string], ["B", "xA"])
             }
         }
 
-        test("a missing file is reported once, and saved again once it is back") {
-            withAutosave(true) {
-                let target = file("A")
-                let script = Script()
-                let workspace = script.workspace(store(folder("drafts")))
-                workspace.open(url: target)
-                let pane = workspace.currentPane!
-                try? files.removeItem(at: target)
-                for _ in 0..<3 { type(pane, "x"); pane.flushAutosave() }
-                expectEqual(script.notices.count, 1)
-                expectFalse(files.fileExists(atPath: target.path), "not created again")
-                pane.checkDisk()
-                pane.checkDisk()
-                try? Data("A".utf8).write(to: target)
-                pane.checkDisk()
-                expectEqual(pane.fileState, .present)
+        test("something else in the file's place counts as gone") {
+            let binary = Data([0x89, 0x50, 0x4E, 0x47, 0, 0, 0, 1])
+            setUp { target, _, _, _, pane in
+                try? binary.write(to: target, options: .atomic)
+                wait { pane.url == nil }
+                expectEqual([pane.title, pane.textView.string], ["Untitled", "A"])
                 pane.flushAutosave()
-                expectEqual(text(target), "xxxA")
+                expectEqual(bytes(target), binary)
+            }
+            setUp { target, _, _, _, pane in
+                let other = file("A")
+                try? files.removeItem(at: target)
+                try? files.createSymbolicLink(at: target, withDestinationURL: other)
+                pane.checkDisk()
+                pane.checkDisk()
+                expectEqual(pane.title, "Untitled")
+                type(pane, "x")
+                pane.flushAutosave()
+                expectEqual(text(other), "A")
+                expectTrue(TextFile.isLink(target))
             }
         }
 
-        test("losing permission to read is its own state, and passes") {
-            let target = file("A")
-            let pane = EditorPane(theme: .dark)
-            try? pane.loadDocument(from: target)
-            chmod(target.path, 0)
-            wait { pane.fileState == .unreadable }
-            expectEqual(pane.fileState, .unreadable)
-            expectEqual(pane.textView.string, "A")
-            chmod(target.path, 0o600)
-            wait { pane.fileState == .present }
-            expectEqual(pane.fileState, .present)
+        test("a renamed or moved file is followed, but not into the Trash") {
+            setUp { target, _, _, _, pane in
+                let home = target.deletingLastPathComponent()
+                let renamed = home.appendingPathComponent("renamed.txt")
+                try? files.moveItem(at: target, to: renamed)
+                wait { pane.title == "renamed.txt" }
+                expectEqual(pane.title, "renamed.txt")
+                expectFalse(pane.isDirty)
+                type(pane, "x")
+                pane.flushAutosave()
+                expectEqual(text(renamed), "xA")
+
+                let trash = home.appendingPathComponent(".Trash")
+                try? files.createDirectory(at: trash, withIntermediateDirectories: true)
+                let binned = trash.appendingPathComponent("renamed.txt")
+                try? files.moveItem(at: renamed, to: binned)
+                wait { pane.url == nil }
+                expectEqual(pane.title, "Untitled")
+                type(pane, "y")
+                pane.flushAutosave()
+                expectEqual(text(binned), "xA")
+            }
         }
 
-        test("a program that deletes before writing raises nothing") {
-            let target = file("A")
-            let pane = EditorPane(theme: .dark)
-            try? pane.loadDocument(from: target)
-            try? files.removeItem(at: target)
-            pane.checkDisk()
-            expectEqual(pane.fileState, .present, "not on the first look")
-            try? Data("A".utf8).write(to: target)
-            pane.checkDisk()
-            expectEqual(pane.fileState, .present)
+        test("a file that cannot be read for a while is still the document's") {
+            setUp { target, _, _, _, pane in
+                chmod(target.path, 0)
+                RunLoop.current.run(until: Date().addingTimeInterval(1))
+                expectEqual([pane.title, pane.textView.string], ["note.txt", "A"])
+                chmod(target.path, 0o600)
+                try? Data("B".utf8).write(to: target)
+                wait { pane.textView.string == "B" }
+                expectEqual(pane.textView.string, "B")
+            }
+        }
+
+        test("a program that deletes before writing changes nothing") {
+            setUp { target, _, _, _, pane in
+                try? files.removeItem(at: target)
+                pane.checkDisk()
+                expectEqual(pane.title, "note.txt", "not on the first look")
+                try? Data("B".utf8).write(to: target)
+                wait { pane.textView.string == "B" }
+                expectEqual([pane.title, pane.textView.string], ["note.txt", "B"])
+                try? Data("C".utf8).write(to: target)
+                wait { pane.textView.string == "C" }
+                expectEqual(pane.textView.string, "C", "and the new file is watched")
+            }
         }
 
         test("closing leaves no watch behind") {
@@ -983,12 +993,9 @@ private func disappearanceTests() {
                 let before = openDescriptors()
                 targets.forEach { workspace.open(url: $0) }
                 expectEqual(openDescriptors(), before + 8)
-                for (pane, target) in zip(workspace.panes, targets) {
-                    try? files.removeItem(at: target)
-                    pane.checkDisk()
-                    pane.checkDisk()
-                }
-                while workspace.panes.contains(where: { $0.url != nil }) { workspace.closeTab(at: 0) }
+                targets.prefix(4).forEach { try? files.removeItem(at: $0) }
+                wait { workspace.panes.filter { $0.url == nil }.count == 4 }
+                while workspace.panes.count > 1 || workspace.panes[0].url != nil { workspace.closeTab(at: 0) }
                 wait { openDescriptors() <= before }
                 expectEqual(openDescriptors(), before)
             }
@@ -1147,30 +1154,6 @@ private func review0c717f2Tests() {
             }
         }
 
-        test("Put It Back cannot overwrite a file restored during the prompt") {
-            example { root, workspace in
-                let a = root.appendingPathComponent("A.txt")
-                try Data("old".utf8).write(to: a)
-                let pane = workspace.newTab(nil)
-                try pane.loadDocument(from: a)
-                replaceAll(pane, "local")
-                try files.removeItem(at: a)
-                var asked = false
-                workspace.dialogs.ask = { prompt, _ in
-                    guard !asked, prompt.buttons.contains(where: { $0.choice == .recreate })
-                    else { return .cancel }
-                    asked = true
-                    do { try Data("restored".utf8).write(to: a) }
-                    catch { check(false, "Cannot restore fixture: \(error)"); return .cancel }
-                    return .recreate
-                }
-                expectFalse(workspace.save(pane: pane, forcingPanel: false))
-                expectTrue(asked)
-                expectEqual(text(a), "restored")
-                expectTrue(pane.isDirty && pane.textView.string == "local")
-            }
-        }
-
         test("a same-byte replacement supersedes the former identity") {
             example { root, workspace in
                 let a = root.appendingPathComponent("A.txt")
@@ -1305,22 +1288,7 @@ private func secondReviewTests() {
             }
         }
 
-        test("Put It Back creates, and only creates") {
-            for (returned, saved) in [(nil, true), ("local", true), ("old", true), ("other", false)] as [(String?, Bool)] {
-                setUp { root, _, workspace in
-                    let a = root.appendingPathComponent("A.txt")
-                    put("old", a)
-                    workspace.open(url: a)
-                    let pane = workspace.currentPane!
-                    replaceAll(pane, "local")
-                    try? files.removeItem(at: a)
-                    let asked = answer(workspace, [(.recreate, { if let returned { put(returned, a) } })])
-                    expectEqual(workspace.save(pane: pane, forcingPanel: false), saved, returned ?? "nothing")
-                    expectEqual(text(a), saved ? "local" : "other")
-                    expectEqual([pane.isDirty, asked() == 2], [!saved, !saved], "asked again about the new file")
-                    expectEqual(pane.textView.string, "local")
-                }
-            }
+        test("a new file is never created over one that has appeared") {
             let taken = file("taken")
             var refused = false
             do { try TextFile.write(Data("x".utf8), format: TextFormat(), to: taken, expecting: [.absent]) }
@@ -1443,61 +1411,6 @@ private func secondReviewTests() {
                 workspace.open(url: moved)
                 expectTrue(workspace.panes == [pane])
                 expectEqual(pane.url?.lastPathComponent, "moved.txt")
-            }
-        }
-
-        test("a different file without permission is picked up once it has it") {
-            for edited in [false, true] {
-                for removedFirst in [false, true] {
-                    setUp { root, _, workspace in
-                        let (a, new) = (root.appendingPathComponent("A.txt"), root.appendingPathComponent("new.txt"))
-                        put("old", a)
-                        workspace.open(url: a)
-                        let pane = workspace.currentPane!
-                        if edited { type(pane, "x") }
-                        put("new", new)
-                        chmod(new.path, 0)
-                        if removedFirst {
-                            try? files.removeItem(at: a)
-                            wait { pane.fileState == .missing }
-                        }
-                        rename(new.path, a.path)
-                        wait { pane.fileState == .unreadable }
-                        expectEqual(pane.fileState, .unreadable)
-                        chmod(a.path, 0o600)
-                        wait { pane.fileState == .present }
-                        expectEqual(pane.fileState, .present)
-                        expectEqual(pane.textView.string, edited ? "xold" : "new")
-                        expectEqual(pane.isDirty, edited)
-                    }
-                }
-            }
-        }
-
-        test("a file that grows very large is loaded only on a yes, asked once") {
-            setUp { root, script, workspace in
-                let a = root.appendingPathComponent("A.txt")
-                put("small", a)
-                workspace.open(url: a)
-                let pane = workspace.currentPane!
-                put(String(repeating: "a", count: TextFile.largeLine + 1), a)
-                pane.checkDisk()
-                pane.checkDisk()
-                expectEqual([script.asked.count, pane.storage.length], [1, 5])
-                expectEqual(pane.fileState, .tooLarge)
-                put("b", a)
-                truncate(a.path, off_t(TextFile.largeSize + 1))
-                pane.checkDisk()
-                pane.checkDisk()
-                expectEqual([script.asked.count, pane.storage.length], [2, 5])
-                put("small again", a)
-                pane.checkDisk()
-                expectEqual(pane.textView.string, "small again")
-                script.answers = [.open]
-                put(String(repeating: "b", count: TextFile.largeLine + 1), a)
-                pane.checkDisk()
-                expectEqual(pane.storage.length, TextFile.largeLine + 1)
-                expectEqual(pane.fileState, .present)
             }
         }
     }

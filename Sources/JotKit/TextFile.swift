@@ -285,8 +285,6 @@ enum SaveProblem: LocalizedError, Equatable {
     case inexact
     /// Another tab has the destination open.
     case openElsewhere
-    /// The document's own path has become a link to some other file.
-    case redirected
     /// The destination chosen is a link, and this is the file it leads to.
     case link(to: String)
     /// What was chosen to be replaced is not what is there now.
@@ -297,15 +295,13 @@ enum SaveProblem: LocalizedError, Equatable {
         case .changedOnDisk:
             return "The file was changed outside this tab. Neither version has been overwritten."
         case .missing:
-            return "The file has been moved, renamed or deleted. Your text is still in this tab."
+            return "The file is no longer there."
         case .notEncodable:
             return "The text contains characters that the file’s encoding cannot represent."
         case .inexact:
             return "Saving would convert parts of the file you have not edited."
         case .openElsewhere:
             return "That file is open in another tab."
-        case .redirected:
-            return "A link to a different file is now in its place. Your text is still in this tab."
         case .link(let path):
             return "It leads to “\(path)”, and that is the file that would be replaced."
         case .destinationChanged:
@@ -370,11 +366,8 @@ enum TextFile {
         var isExact: Bool
         /// In UTF-8 bytes.
         var longestLine: Int
-        var size: Int
         /// Of the very file the bytes were read from.
         var identity: Identity?
-
-        var isLarge: Bool { size > TextFile.largeSize || longestLine > TextFile.largeLine }
     }
 
     /// Past these a document still opens, but only once the user agrees. From
@@ -555,7 +548,7 @@ enum TextFile {
             return Contents(text: text, endings: endings, format: format,
                             revision: SHA256.hash(data: data),
                             isExact: format.encode(decoded) == data,
-                            longestLine: longestLine, size: data.count)
+                            longestLine: longestLine)
         }
         return nil
     }
@@ -577,7 +570,7 @@ enum TextFile {
             result = Result {
                 // The path was followed to its end before this, so a link here
                 // has only just appeared. Replacing it would destroy it.
-                guard !isLink(target) else { throw SaveProblem.redirected }
+                guard !isLink(target) else { throw SaveProblem.missing }
                 let current = DiskState(at: target)
                 // Someone else arriving at the same text is no conflict.
                 if current == .revision(SHA256.hash(data: data)) { return }

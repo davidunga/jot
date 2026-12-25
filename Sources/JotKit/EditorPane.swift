@@ -8,7 +8,7 @@ struct SaveConsent {
     var inexact = false
     /// Change the encoding to UTF-8.
     var utf8 = false
-    /// Replace this version of the document's file, or put back an absent one.
+    /// Replace this version of the document's file.
     var replacing: DiskState?
     /// Where to save instead, and what is to be replaced there.
     var destination: Destination?
@@ -22,34 +22,6 @@ protocol EditorPaneDelegate: AnyObject {
     func editorPane(_ pane: EditorPane, autosaveDidFail error: Error)
     /// The file was changed elsewhere while this tab has edits of its own.
     func editorPaneDidFindConflict(_ pane: EditorPane)
-    /// The file has grown past what is opened without asking.
-    func editorPaneShouldLoadLargeFile(_ pane: EditorPane) -> Bool
-}
-
-/// Whether a document's file is there to be read. Separate from having unsaved
-/// edits: a clean document can lose its file, and stays readable.
-enum FileState {
-    case present, missing, replacedByLink, unreadable, notText, tooLarge
-
-    var note: String? {
-        switch self {
-        case .present: return nil
-        case .missing: return "File is missing"
-        case .replacedByLink: return "File was replaced by a link"
-        case .unreadable: return "File cannot be read"
-        case .notText: return "File is no longer text"
-        case .tooLarge: return "File has grown very large"
-        }
-    }
-
-    init(_ error: Error) {
-        switch error {
-        case CocoaError.fileReadNoSuchFile, SaveProblem.missing: self = .missing
-        case SaveProblem.redirected: self = .replacedByLink
-        case is OpenProblem: self = .notText
-        default: self = .unreadable
-        }
-    }
 }
 
 /// One open document: its text stack, its view hierarchy, and everything the
@@ -80,23 +52,13 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     private var diskRevision: SHA256.Digest?
     private(set) var fileIdentity: TextFile.Identity?
     private var isExact = true
-    private(set) var fileState: FileState = .present {
-        didSet { if fileState != oldValue { delegate?.editorPaneDidChangeState(self) } }
-    }
     private var fileWatch: DispatchSourceFileSystemObject?
-    /// The file was not there a moment ago. Said only if it still is not at the
-    /// next look, since some programs save by deleting first.
-    private var suspectsMissing = false
+    /// The file was not there a moment ago. Acted on only if it still is not at
+    /// the next look, since some programs save by deleting first.
+    private var suspectsGone = false
     private var pendingDiskCheck: DispatchWorkItem?
     /// The outside revision already asked about, so that it is asked about once.
     private var reportedRevision: SHA256.Digest?
-    /// A large file was opened here, or agreed to since.
-    private var acceptsLarge = false
-    private var hasAskedAboutSize = false
-    private var watchedIdentity: TextFile.Identity?
-    /// Looks again at a file that cannot be read, less and less often.
-    private var retry: DispatchWorkItem?
-    private var retryDelay: TimeInterval = 1
 
     /// Where untitled work is mirrored. Injectable so tests can point a pane at
     /// a scratch directory instead of the user's Application Support folder.
@@ -191,7 +153,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     var toolTipText: String {
-        if let url { return [url.path, fileState.note].compactMap { $0 }.joined(separator: "\n") }
+        if let url { return url.path }
         return openingLine(limit: 80) ?? "Unsaved document"
     }
 
@@ -638,13 +600,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         diskRevision = contents.revision
         isExact = contents.isExact
         fileIdentity = contents.identity ?? TextFile.Identity(of: file)
-        acceptsLarge = contents.isLarge
-        hasAskedAboutSize = false
 
         setContents(contents.text)
         url = file
-        fileState = .present
-        suspectsMissing = false
+        suspectsGone = false
         OpenDocuments.shared.add(self)
         discardDraft()
         markClean()
@@ -662,6 +621,62 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         watchFile()
         scheduleDiskCheck()
         delegate?.editorPaneDidChangeState(self)
+    }
+
+    /// The file is no longer there. If it was only moved or renamed, the text is
+    /// still saved, and the document follows it. If not, the text is saved
+    /// nowhere, which makes this an untitled document like any other. The file
+    /// is never put back: it may have been deleted on purpose.
+    func fileIsGone() {
+        guard url != nil, !isRetired else { return }
+        if let moved = movedFile() { return fileDidMove(to: moved) }
+        fileWatch?.cancel()
+        fileWatch = nil
+        pendingDiskCheck?.cancel()
+        suspectsGone = false
+        OpenDocuments.shared.remove(self)
+        url = nil
+        fileIdentity = nil
+        diskRevision = nil
+        endings = LineEndings(dominant: endings.dominant)
+        format = TextFormat()
+        isExact = true
+        savedContents = ""
+        lastFailure = nil
+        autosaveFailureReported = false
+        draftCreatedAt = Date().timeIntervalSince1970
+        draftNeedsWrite = true
+        updateDirtyState()
+        scheduleAutosave()
+        delegate?.editorPaneDidChangeState(self)
+    }
+
+    /// Closing cannot wait for a disk check to find this out.
+    func noticeIfFileIsGone() {
+        guard let url, !isRetired else { return }
+        guard let file = try? ownFile(url), TextFile.Identity(of: file) != nil else { return fileIsGone() }
+    }
+
+    /// Not to be found, or something other than text in its place. Being unable
+    /// to read it says nothing about whether the text is there.
+    private func isGone(_ error: Error) -> Bool {
+        switch error {
+        case CocoaError.fileReadNoSuchFile, SaveProblem.missing: return true
+        default: return error is OpenProblem
+        }
+    }
+
+    /// Where the file is now, from the watch still held on it. In the Trash is
+    /// as good as deleted.
+    private func movedFile() -> URL? {
+        guard let fileWatch, let fileIdentity else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard fcntl(Int32(fileWatch.handle), F_GETPATH, &buffer) == 0 else { return nil }
+        let file = TextFile.canonical(URL(fileURLWithPath: String(cString: buffer)))
+        guard file.path != url?.path, TextFile.Identity(of: file) == fileIdentity,
+              !file.pathComponents.contains(where: { $0 == ".Trash" || $0 == ".Trashes" }),
+              OpenDocuments.shared.pane(showing: file, excluding: self) == nil else { return nil }
+        return file
     }
 
     /// Reopens a document from the draft store as an untitled tab. The clean
@@ -743,7 +758,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         guard TextFile.isLink(url) || file.path != url.path,
               TextFile.Identity(of: url, followingLinks: false) != nil else { return url }
         guard let fileIdentity, TextFile.Identity(of: file) == fileIdentity else {
-            throw SaveProblem.redirected
+            throw SaveProblem.missing
         }
         return file
     }
@@ -816,9 +831,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         diskRevision = SHA256.hash(data: data)
         fileIdentity = TextFile.Identity(of: file)
         isExact = true
-        fileState = .present
-        suspectsMissing = false
-        hasAskedAboutSize = false
+        suspectsGone = false
         OpenDocuments.shared.add(self)
         watchFile()
         markClean()
@@ -836,35 +849,17 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
 
     /// Watches the file itself. Most programs save by putting a new file in the
     /// old one's place, so the watch is set again after everything it reports.
-    /// With no file there, watches the nearest folder there is for its return.
     private func watchFile() {
         guard let url, !isRetired else { return }
-        var descriptor = open(url.path, O_EVTONLY)
-        // Without permission to read, a file cannot be watched afresh, but a
-        // watch from before still sees the permission come back, if this is
-        // still the file it is on.
-        if descriptor < 0, errno == EACCES, fileWatch != nil, let watchedIdentity,
-           watchedIdentity == TextFile.Identity(of: url) { return }
-        fileWatch?.cancel()
-        fileWatch = nil
-
-        let isFolder = descriptor < 0
-        watchedIdentity = isFolder ? nil : TextFile.Identity(of: url)
-        var folder = url
-        while descriptor < 0, folder.path != "/" {
-            folder.deleteLastPathComponent()
-            descriptor = open(folder.path, O_EVTONLY)
-        }
+        // With nothing to watch there, the watch from before is kept: it knows
+        // where the file went, and sees permission to read it come back.
+        let descriptor = open(url.path, O_EVTONLY)
         guard descriptor >= 0 else { return }
-        let watched = descriptor
+        fileWatch?.cancel()
         let watch = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: watched, eventMask: [.write, .extend, .delete, .rename, .attrib], queue: .main)
-        watch.setEventHandler { [weak self] in
-            // Other files come and go in a folder; they must not put this off.
-            if isFolder, self?.pendingDiskCheck != nil { return }
-            self?.scheduleDiskCheck()
-        }
-        watch.setCancelHandler { close(watched) }
+            fileDescriptor: descriptor, eventMask: [.write, .extend, .delete, .rename, .attrib], queue: .main)
+        watch.setEventHandler { [weak self] in self?.scheduleDiskCheck() }
+        watch.setCancelHandler { close(descriptor) }
         watch.resume()
         fileWatch = watch
     }
@@ -890,82 +885,47 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     func checkDisk(canAsk: Bool = true) {
         guard let url, !isRetired else { return }
         guard !textView.hasMarkedText() else { return scheduleDiskCheck(after: 1) }
-        watchFile()
-        let data: Data
+        let incoming: TextFile.Contents
         do {
             let file = try ownFile(url)
             if file.path != url.path {
                 guard OpenDocuments.shared.pane(showing: file, excluding: self) == nil else {
-                    throw SaveProblem.redirected
+                    throw SaveProblem.missing
                 }
                 return fileDidMove(to: file)
             }
-            if !acceptsLarge, TextFile.size(of: file) > TextFile.largeSize {
-                fileState = .tooLarge
-                guard canAsk, !hasAskedAboutSize else { return }
-                hasAskedAboutSize = true
-                if isDirty {
-                    delegate?.editorPaneDidFindConflict(self)
-                    return
-                }
-                guard delegate?.editorPaneShouldLoadLargeFile(self) ?? false else { return }
-                acceptsLarge = true
-            }
+            let (data, identity) = try TextFile.data(at: file)
+            let isUnchanged = SHA256.hash(data: data) == diskRevision
+            if !isUnchanged || suspectsGone || fileIdentity != identity { watchFile() }
             // Which file is here is kept up to date even when what it holds is
             // not taken on. An earlier one, moved aside, is no longer this
             // document's, though its contents may be the same.
-            (data, fileIdentity) = try TextFile.data(at: file)
-        } catch {
-            let state = FileState(error)
-            if state == .missing, fileState == .present, !suspectsMissing {
-                suspectsMissing = true
-                scheduleDiskCheck(after: 0.5)
-            } else {
-                fileState = state
+            fileIdentity = identity
+            if isUnchanged {
+                suspectsGone = false
+                return
             }
-            if state == .unreadable { lookAgainLater() }
+            incoming = try TextFile.contents(of: data, at: file)
+        } catch {
+            guard isGone(error) else { return watchFile() }
+            if suspectsGone {
+                fileIsGone()
+            } else {
+                suspectsGone = true
+                scheduleDiskCheck(after: 0.5)
+            }
             return
         }
-        suspectsMissing = false
-        retry?.cancel()
-        retryDelay = 1
+        suspectsGone = false
 
-        let revision = SHA256.hash(data: data)
-        guard revision != diskRevision else {
-            guard fileState != .present else { return }
-            fileState = .present
-            autosaveFailureReported = false
-            if isDirty { scheduleAutosave() }
-            return
-        }
-        // What is here is all there is to go on if the new file is not text.
-        var incoming = try? TextFile.contents(of: data, at: url)
-        incoming?.identity = fileIdentity
         // By the code unit: Swift takes an accented letter and its decomposed
         // form for equal, and here they are different text.
-        let isSameText = incoming.map { $0.text.utf8.elementsEqual(storage.string.native.utf8) } ?? false
-        if let incoming, incoming.isLarge, !acceptsLarge, !isDirty {
-            fileState = .tooLarge
-            guard canAsk, revision != reportedRevision else { return }
-            reportedRevision = revision
-            guard delegate?.editorPaneShouldLoadLargeFile(self) ?? false else { return }
-        }
-        fileState = incoming == nil ? .notText : .present
-        if let incoming, !isDirty || isSameText {
+        if !isDirty || incoming.text.utf8.elementsEqual(storage.string.native.utf8) {
             replaceContents(with: incoming, from: url)
-        } else if isDirty, canAsk, revision != reportedRevision {
-            reportedRevision = revision
+        } else if canAsk, incoming.revision != reportedRevision {
+            reportedRevision = incoming.revision
             delegate?.editorPaneDidFindConflict(self)
         }
-    }
-
-    /// For a file that cannot be read and so may not be watched either.
-    private func lookAgainLater() {
-        retry?.cancel()
-        let check = DispatchWorkItem { [weak self] in self?.scheduleDiskCheck(after: 0) }
-        retry = check
-        DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay, execute: check)
-        retryDelay = min(retryDelay * 2, 30)
     }
 
     /// Reads the file again, keeping the user's place in it.
@@ -1061,9 +1021,11 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
             autosaveFailureReported = false
         } catch {
             lastFailure = error
-            if case SaveProblem.changedOnDisk = error {
+            switch error {
+            case SaveProblem.changedOnDisk, SaveProblem.missing:
                 if !quietly { scheduleDiskCheck() }
                 return
+            default: break
             }
             // Once per failing document: a file on a volume that has gone away
             // would otherwise raise a sheet every couple of seconds.
@@ -1087,7 +1049,6 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         autosaveTimer?.invalidate()
         autosaveTimer = nil
         pendingDiskCheck?.cancel()
-        retry?.cancel()
         fileWatch?.cancel()
         fileWatch = nil
         OpenDocuments.shared.remove(self)
