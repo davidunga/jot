@@ -48,6 +48,41 @@ private func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
 }
 
 func editorCorrectionTests() {
+    suite("Edt 1.11 follow-up — direction parity") {
+        test("initial styling and a fresh Auto pass agree across a chunk boundary") {
+            // The 16,384th UTF-16 unit is the high surrogate of the emoji.
+            let text = "א\n" + String(repeating: "x", count: 16_381)
+                + "🎉\n123\n\u{2067}abc\u{2069} שלום\nabc\n\n"
+            let sample = pane(text)
+            defer { sample.retire() }
+            let expected: [NSWritingDirection] = [
+                .rightToLeft, .leftToRight, .rightToLeft, .rightToLeft, .leftToRight, .rightToLeft
+            ]
+            expectEqual(directions(sample), expected)
+            sample.directionMode = .forceLTR
+            sample.directionMode = .auto
+            expectEqual(directions(sample), expected)
+            expectEqual(Data(sample.storage.string.utf8), Data(text.utf8))
+        }
+
+        test("styling in pieces agrees with the full pass on its own") {
+            let long = String(repeating: "x", count: 20_000)
+            for text in ["שלום\n12\n\nabc\n", "abc\n12\n\nשלום\n", "1 \(long) שלום\n34\n\(long)\n",
+                         "\u{2067}abc\u{2069} 1\nשלום \u{2066}א\u{2069}\n\u{2067}\n\n\n"] {
+                let sample = pane(text)
+                let styled = sample.styled(text)
+                expectTrue(styled.string.utf8.elementsEqual(text.utf8))
+                for (index, unit) in text.utf16.enumerated() where unit == 0x0A {
+                    func direction(_ from: NSAttributedString) -> Int? {
+                        (from.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
+                            .baseWritingDirection.rawValue
+                    }
+                    expectEqual(direction(styled), direction(sample.storage), "\(index)")
+                }
+            }
+        }
+    }
+
     suite("Unicode bidi classes") {
 
         test("punctuation, digits and marks in an RTL block are not letters") {

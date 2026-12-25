@@ -112,8 +112,8 @@ struct LineEndings: Equatable {
             String(decoding: bytes[start..<(bytes.count - end)], as: UTF8.self)
                 .split(separator: "\n", omittingEmptySubsequences: false)
         }
-        let edited = lines(new)
-        let matches = LineAlignment(old: lines(old), new: edited).matches
+        let (original, edited) = (lines(old), lines(new))
+        let matches = LineAlignment(old: original, new: edited).matches
 
         var result = Array(individual[..<head])
         result.reserveCapacity(head + edited.count + tail)
@@ -126,6 +126,22 @@ struct LineEndings: Equatable {
         }
         // The first of the tail's terminators belongs to the line just done.
         if tail > 1 { result += individual.suffix(tail - 1) }
+
+        // A CR and an LF with nothing between them would be read back as one
+        // terminator, and the empty line lost. A file never starts out that
+        // way, so it can only come up here, or where this meets the rest.
+        let tailIsBlank = tail > 1 && new[new.count - end + 1] == 0x0A
+        for line in max(head, 1)..<max(head + edited.count + 1, 2) where line < result.count {
+            let index = line - head
+            guard index < edited.count ? edited[index].isEmpty : tailIsBlank,
+                  result[line - 1] == .cr, result[line] == .lf else { continue }
+            // One of the two has to give: the one that was not there before.
+            var isNew = false
+            if index > 0 {
+                isNew = matches[index - 1].map { !original[$0].utf8.elementsEqual(edited[index - 1].utf8) } ?? true
+            }
+            result[isNew ? line - 1 : line] = .crlf
+        }
         return result
     }
 
@@ -259,7 +275,7 @@ struct TextFormat: Equatable {
 /// in the editor are both exactly as they were.
 enum SaveProblem: LocalizedError, Equatable {
     /// The file no longer holds what was last read from it or written to it.
-    case changedOnDisk
+    case changedOnDisk(DiskState)
     /// The file was deleted, moved or renamed.
     case missing
     /// The text has characters the file's encoding cannot represent.
@@ -273,6 +289,8 @@ enum SaveProblem: LocalizedError, Equatable {
     case redirected
     /// The destination chosen is a link, and this is the file it leads to.
     case link(to: String)
+    /// What was chosen to be replaced is not what is there now.
+    case destinationChanged
 
     var errorDescription: String? {
         switch self {
@@ -290,6 +308,8 @@ enum SaveProblem: LocalizedError, Equatable {
             return "A link to a different file is now in its place. Your text is still in this tab."
         case .link(let path):
             return "It leads to “\(path)”, and that is the file that would be replaced."
+        case .destinationChanged:
+            return "The file you chose to save to was changed in the meantime. Nothing has been written."
         }
     }
 }
@@ -308,6 +328,37 @@ enum OpenProblem: LocalizedError, Equatable {
     }
 }
 
+/// What is at a path. Agreeing to replace a file is agreeing to replace one of
+/// these, and not whatever may have come to be there since.
+enum DiskState: Equatable {
+    case absent
+    case revision(SHA256.Digest)
+    case unreadable(TextFile.Identity?)
+
+    init(at file: URL) {
+        do {
+            self = .revision(SHA256.hash(data: try TextFile.data(at: file).bytes))
+        } catch CocoaError.fileReadNoSuchFile {
+            self = .absent
+        } catch {
+            self = .unreadable(TextFile.Identity(of: file))
+        }
+    }
+}
+
+/// Where the user has chosen to save, as it was when they chose it.
+struct Destination: Equatable {
+    /// Past any link.
+    var path: String
+    var state: DiskState
+
+    init(_ selection: URL) throws {
+        let file = try TextFile.resolve(selection)
+        path = file.path
+        state = DiskState(at: file)
+    }
+}
+
 enum TextFile {
 
     struct Contents {
@@ -319,6 +370,11 @@ enum TextFile {
         var isExact: Bool
         /// In UTF-8 bytes.
         var longestLine: Int
+        var size: Int
+        /// Of the very file the bytes were read from.
+        var identity: Identity?
+
+        var isLarge: Bool { size > TextFile.largeSize || longestLine > TextFile.largeLine }
     }
 
     /// Past these a document still opens, but only once the user agrees. From
@@ -335,6 +391,10 @@ enum TextFile {
         init?(of url: URL, followingLinks: Bool = true) {
             var info = stat()
             guard (followingLinks ? stat(url.path, &info) : lstat(url.path, &info)) == 0 else { return nil }
+            self.init(info)
+        }
+
+        init(_ info: stat) {
             device = info.st_dev
             inode = info.st_ino
         }
@@ -385,21 +445,44 @@ enum TextFile {
     // MARK: - Reading
 
     static func read(_ file: URL) throws -> Contents {
-        try contents(of: data(at: file), at: file)
+        let (bytes, identity) = try data(at: file)
+        var contents = try contents(of: bytes, at: file)
+        contents.identity = identity
+        return contents
     }
 
-    /// The bytes of an ordinary file. Anything else is turned away unopened,
-    /// as opening a pipe would wait for someone to write to it.
-    static func data(at file: URL) throws -> Data {
-        var info = stat()
-        if stat(file.path, &info) == 0 {
+    /// The bytes of an ordinary file, and which file that was. Anything else is
+    /// turned away, and without waiting: opening a pipe would otherwise hang
+    /// until someone wrote to it.
+    static func data(at file: URL) throws -> (bytes: Data, identity: Identity) {
+        func check(_ info: stat) throws {
             switch info.st_mode & S_IFMT {
             case S_IFREG: break
             case S_IFDIR: throw OpenProblem.folder
             default: throw OpenProblem.notAFile
             }
         }
-        return try Data(contentsOf: file)
+        func failure(_ code: Int32) -> Error {
+            let reason: CocoaError.Code
+            switch code {
+            case ENOENT, ENOTDIR: reason = .fileReadNoSuchFile
+            case EACCES, EPERM: reason = .fileReadNoPermission
+            default: reason = .fileReadUnknown
+            }
+            return CocoaError(reason, userInfo: [
+                NSFilePathErrorKey: file.path,
+                NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            ])
+        }
+        var info = stat()
+        guard stat(file.path, &info) == 0 else { throw failure(errno) }
+        try check(info)
+        let descriptor = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { throw failure(errno) }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        guard fstat(descriptor, &info) == 0 else { throw failure(errno) }
+        try check(info)
+        return (try handle.readToEnd() ?? Data(), Identity(info))
     }
 
     static func size(of file: URL) -> Int {
@@ -418,21 +501,23 @@ enum TextFile {
     /// make it text. Judged on the decoded characters, whatever the encoding:
     ///
     /// - any NUL means binary, the rule `grep` and `git` use;
-    /// - so do other control characters in more than one place in twenty. A few
-    ///   are normal: escape sequences in a log, a form feed in old source;
+    /// - so do other control characters, where they are more than one character in
+    ///   twenty. A few are normal: escape sequences in a log, a form feed in old source;
     /// - a PDF can be made of nothing but printable characters, so it goes by
-    ///   its signature.
+    ///   its signature, with the `startxref` that every one ends with. Without
+    ///   that it could be someone's notes on the format.
     ///
     /// The bytes 80–9F do not count, being letters and quotes in the Windows
     /// and Mac encodings. What this gets wrong: a text file with a stray NUL is
-    /// refused, as is UTF-16 with neither mark nor tag, and a binary format
+    /// refused, even one saved from here, as is UTF-16 with neither mark nor tag, and a binary format
     /// written in printable characters is let through.
     private static func examine(_ text: inout String) -> (isText: Bool, longestLine: Int) {
-        if text.hasPrefix("%PDF-") { return (false, 0) }
+        if text.hasPrefix("%PDF-"), text.contains("startxref") { return (false, 0) }
         return text.withUTF8 { bytes in
-            var (controls, line, longest) = (0, 0, 0)
+            var (controls, characters, line, longest) = (0, 0, 0, 0)
             for byte in bytes {
                 line += 1
+                if byte & 0xC0 != 0x80 { characters += 1 }
                 guard byte < 0x20 || byte == 0x7F else { continue }
                 switch byte {
                 case 0: return (false, 0)
@@ -441,7 +526,7 @@ enum TextFile {
                 default: controls += 1
                 }
             }
-            return (controls * 20 <= bytes.count, max(longest, line))
+            return (controls * 20 <= characters, max(longest, line))
         }
     }
 
@@ -470,18 +555,21 @@ enum TextFile {
             return Contents(text: text, endings: endings, format: format,
                             revision: SHA256.hash(data: data),
                             isExact: format.encode(decoded) == data,
-                            longestLine: longestLine)
+                            longestLine: longestLine, size: data.count)
         }
         return nil
     }
 
     // MARK: - Writing
 
-    /// Replaces the file in one step. With `expected`, only if it still holds
-    /// that revision: the comparison is of the bytes themselves, since sizes
-    /// and timestamps can both survive a change.
-    static func write(_ data: Data, format: TextFormat, to url: URL,
-                      expecting expected: SHA256.Digest?) throws {
+    /// Replaces the file in one step, only if what is there now is one of
+    /// `expected`. The comparison is of the bytes themselves, since sizes and
+    /// timestamps can both survive a change.
+    ///
+    /// Creating a file is safe against another program doing so at the same
+    /// moment. Replacing one leaves an instant between the look and the swap:
+    /// only programs that coordinate their writes are kept out of that.
+    static func write(_ data: Data, format: TextFormat, to url: URL, expecting expected: [DiskState]) throws {
         var coordinationError: NSError?
         var result: Result<Void, Error> = .success(())
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing,
@@ -490,33 +578,49 @@ enum TextFile {
                 // The path was followed to its end before this, so a link here
                 // has only just appeared. Replacing it would destroy it.
                 guard !isLink(target) else { throw SaveProblem.redirected }
-                if let expected {
-                    let current: Data
-                    do {
-                        current = try self.data(at: target)
-                    } catch CocoaError.fileReadNoSuchFile {
-                        throw SaveProblem.missing
-                    }
-                    // Someone else arriving at the same text is no conflict.
-                    if current == data { return }
-                    guard SHA256.hash(data: current) == expected else {
-                        throw SaveProblem.changedOnDisk
-                    }
+                let current = DiskState(at: target)
+                // Someone else arriving at the same text is no conflict.
+                if current == .revision(SHA256.hash(data: data)) { return }
+                guard expected.contains(current) else {
+                    // Not known to have changed; say what is in the way.
+                    if case .unreadable = current { _ = try self.data(at: target) }
+                    throw current == .absent ? SaveProblem.missing : .changedOnDisk(current)
                 }
-                try replace(target, with: data, format: format)
+                if current == .absent {
+                    try create(target, with: data, format: format)
+                } else {
+                    try replace(target, with: data, format: format)
+                }
             }
         }
         if let coordinationError { throw coordinationError }
         try result.get()
     }
 
+    /// Puts a whole file where there is none, or throws if there is one.
+    private static func create(_ url: URL, with data: Data, format: TextFormat) throws {
+        let files = FileManager.default
+        let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                   appropriateFor: url.deletingLastPathComponent(), create: true)
+        defer { try? files.removeItem(at: folder) }
+        let staged = folder.appendingPathComponent(url.lastPathComponent)
+        try data.write(to: staged)
+        setEncodingTag(format.encoding, on: staged)
+        guard renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) != 0 else { return }
+        if errno != EEXIST {
+            // Not every volume can rename that way. This is as exclusive, only
+            // not in one step.
+            do {
+                try data.write(to: url, options: .withoutOverwriting)
+                setEncodingTag(format.encoding, on: url)
+                return
+            } catch CocoaError.fileWriteFileExists {}
+        }
+        throw SaveProblem.changedOnDisk(DiskState(at: url))
+    }
+
     private static func replace(_ url: URL, with data: Data, format: TextFormat) throws {
         let files = FileManager.default
-        guard files.fileExists(atPath: url.path) else {
-            try data.write(to: url, options: .atomic)
-            setEncodingTag(format.encoding, on: url)
-            return
-        }
         // Unlike a plain atomic write, this carries over the original's
         // permissions, extended attributes and creation date.
         let folder = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,

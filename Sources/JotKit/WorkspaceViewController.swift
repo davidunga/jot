@@ -234,7 +234,10 @@ final class WorkspaceViewController: NSViewController,
         // opening a second copy to compete with it.
         if let existing = OpenDocuments.shared.pane(showing: url),
            let workspace = existing.delegate as? WorkspaceViewController {
-            if !TextFile.isSameFile(existing.url!, url) { existing.fileDidMove(to: TextFile.canonical(url)) }
+            let file = TextFile.canonical(url)
+            if TextFile.Identity(of: existing.url!, followingLinks: false) != TextFile.Identity(of: file) {
+                existing.fileDidMove(to: file)
+            }
             workspace.reveal(existing)
             return
         }
@@ -455,13 +458,22 @@ final class WorkspaceViewController: NSViewController,
     @discardableResult
     func save(pane: EditorPane, forcingPanel: Bool) -> Bool {
         var destination: URL?
-        if forcingPanel || pane.url == nil {
-            guard let chosen = dialogs.destination(pane.title) else { return false }
-            destination = chosen
+        var consent = SaveConsent()
+        func choose(_ name: String) -> Bool {
+            destination = dialogs.destination(name)
+            consent = SaveConsent(utf8: consent.utf8)
+            return destination != nil
         }
-        var consent: SaveConsent = []
+        if forcingPanel || pane.url == nil {
+            guard choose(pane.title) else { return false }
+        }
         while true {
             do {
+                // Taken down right after the panel, which has asked about
+                // replacing whatever is there.
+                if let destination, consent.destination == nil {
+                    consent.destination = try Destination(destination)
+                }
                 let saved = try pane.save(to: destination, consent: consent)
                 NSDocumentController.shared.noteNewRecentDocumentURL(saved)
                 refreshChrome()
@@ -469,21 +481,20 @@ final class WorkspaceViewController: NSViewController,
             } catch let problem as SaveProblem {
                 switch dialogs.ask(prompt(for: problem, saving: pane), view.window) {
                 case .saveCopy:
-                    guard let chosen = dialogs.destination(copyName(for: pane)) else { return false }
-                    destination = chosen
-                    consent.remove(.throughLink)
-                    if problem == .notEncodable { consent.insert(.utf8) }
+                    guard choose(copyName(for: pane)) else { return false }
+                    if problem == .notEncodable { consent.utf8 = true }
                 case .convert:
-                    consent.insert(problem == .notEncodable ? .utf8 : .inexact)
+                    if problem == .notEncodable { consent.utf8 = true } else { consent.inexact = true }
                 case .throughLink:
-                    consent.insert(.throughLink)
+                    consent.throughLink = true
                 case .recreate:
-                    consent.insert(.replaceOnDisk)
+                    consent.replacing = .absent
                 case .overwrite:
                     guard confirm("Replace the version on disk?",
                                   "The changes made outside this tab will be lost.",
-                                  .overwrite, "Replace") else { return false }
-                    consent.insert(.replaceOnDisk)
+                                  .overwrite, "Replace"),
+                          case .changedOnDisk(let shown) = problem else { return false }
+                    consent.replacing = shown
                 case .reload:
                     guard confirm("Discard your edits and reload?",
                                   "The text in this tab will be replaced by the version on disk.",
@@ -540,6 +551,9 @@ final class WorkspaceViewController: NSViewController,
         case .redirected:
             return Prompt(title: "“\(pane.title)” is no longer there.", detail: detail,
                           buttons: [copy, cancel])
+        case .destinationChanged:
+            return Prompt(title: "The file could not be saved there.", detail: detail,
+                          buttons: [(.saveCopy, "Choose Again…"), cancel])
         case .link:
             return Prompt(title: "What you chose is a link.", detail: detail,
                           buttons: [(.saveCopy, "Choose Another Name…"), cancel, (.throughLink, "Replace")])
@@ -752,6 +766,14 @@ final class WorkspaceViewController: NSViewController,
 
     func editorPaneDidChangeSelection(_ pane: EditorPane) {
         statusBar.update(with: pane)
+    }
+
+    func editorPaneShouldLoadLargeFile(_ pane: EditorPane) -> Bool {
+        reveal(pane)
+        return dialogs.ask(Prompt(title: "Load the new version of “\(pane.title)”?",
+                                  detail: "The file has grown very large, or has a very long line. "
+                                      + "The tab keeps the version it has until you do.",
+                                  buttons: [(.cancel, "Not Now"), (.open, "Load")]), view.window) == .open
     }
 
     func editorPaneDidFindConflict(_ pane: EditorPane) {

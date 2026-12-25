@@ -275,7 +275,7 @@ private func benchmarkFiles() {
                 let line = Data(unit.utf8)
                 var data = Data(capacity: size << 20)
                 while data.count < size << 20 { data.append(line) }
-                try? data.write(to: file)
+                do { try data.write(to: file) } catch { return print("  \(name) \(size) MB  FAILED to set up: \(error)") }
                 data = Data()
 
                 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
@@ -287,7 +287,10 @@ private func benchmarkFiles() {
                 pane.layoutSubtreeIfNeeded()
 
                 let before = footprint()
-                let open = elapsedMilliseconds { try? pane.loadDocument(from: file) }
+                var failure: Error?
+                let open = elapsedMilliseconds {
+                    do { try pane.loadDocument(from: file) } catch { failure = error }
+                }
                 let memory = footprint() - before
                 let length = pane.storage.length
                 let middle = (pane.storage.string as NSString)
@@ -305,12 +308,20 @@ private func benchmarkFiles() {
                     pane.textView.scrollRangeToVisible(NSRange(location: pane.storage.length, length: 0))
                     pane.highlightVisible()
                 }
-                let save = elapsedMilliseconds { _ = try? pane.save() }
+                let save = elapsedMilliseconds {
+                    do { try pane.save() } catch { failure = failure ?? error }
+                }
                 let check = elapsedMilliseconds { pane.checkDisk() }
+                defer { pane.retire() }
+                // Speed is only of interest if what was written is right.
+                if failure == nil, (try? TextFile.read(file))?.text.utf8
+                    .elementsEqual(pane.storage.string.native.utf8) != true {
+                    failure = CocoaError(.fileWriteUnknown)
+                }
+                if let failure { return print("  \(name) \(size) MB  FAILED: \(failure)") }
                 print(String(format: "  %@ %3d MB  %6.0f %6.0f %6.1f %6.1f %6.0f %6.0f %6.0f  %4.0f MB",
                              name.padding(toLength: 15, withPad: " ", startingAt: 0), size,
                              open, jump, keys[keys.count / 2], keys[keys.count - 1], end, save, check, memory))
-                pane.retire()
             }
         }
     }

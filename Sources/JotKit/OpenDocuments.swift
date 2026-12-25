@@ -16,20 +16,8 @@ final class OpenDocuments {
     func remove(_ pane: EditorPane) { panes.remove(pane) }
 
     func pane(showing url: URL, excluding excluded: EditorPane? = nil) -> EditorPane? {
-        let others = panes.allObjects.filter { $0 !== excluded && $0.url != nil }
         let file = TextFile.canonical(url)
         let identity = TextFile.Identity(of: file)
-        // Documents hold the path of the file itself. If a link is there now,
-        // what it leads to is not theirs.
-        if let match = others.first(where: {
-            $0.url!.path == file.path
-                || identity != nil && TextFile.Identity(of: $0.url!, followingLinks: false) == identity
-        }) { return match }
-        // A file renamed while open: its old path leads nowhere, and what it
-        // was when last read or written is now at the new one.
-        guard let identity else { return nil }
-        return others.first {
-            $0.fileIdentity == identity && TextFile.Identity(of: $0.url!) == nil
-        }
+        return panes.allObjects.first { $0 !== excluded && $0.isShowing(file, identity) }
     }
 }

@@ -654,7 +654,7 @@ private func admissionTests() {
         let binaries: [(String, Data)] = [
             ("image.png", picture.representation(using: .png, properties: [:])!),
             ("archive.zip", Data([0x50, 0x4B, 3, 4, 20, 0, 0, 0, 8, 0]) + Data("a.txt".utf8)),
-            ("paper.pdf", Data("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".utf8)),
+            ("paper.pdf", Data("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nstartxref\n9\n%%EOF\n".utf8)),
             ("renamed.txt", Data((0..<4000).map { UInt8(truncatingIfNeeded: $0 &* 167 &+ $0 >> 3) })),
             ("without-nul", Data((0..<4000).map { UInt8($0 * 167 % 255 + 1) }))
         ]
@@ -706,6 +706,7 @@ private func admissionTests() {
                 ("tabs and terminators", Data("a\tb\r\nc\rd\n\u{0C}\n".utf8)),
                 ("a coloured log", Data("\u{1B}[31mred\u{1B}[0m\n".utf8)),
                 ("a script", Data("#!/bin/sh\necho hi\n".utf8)),
+                ("notes on PDF", Data("%PDF-1.4 is how a PDF begins\n".utf8)),
                 ("empty", Data())
             ]
             for (name, data) in texts {
@@ -1103,7 +1104,408 @@ private func workspaceTests() {
     }
 }
 
+private func review0c717f2Tests() {
+    suite("Edt 1.11 follow-up — file identity, consent and fidelity") {
+        // Each test owns one disposable directory. Use scripted prompts only.
+        func example(_ body: (URL, WorkspaceViewController) throws -> Void) {
+            let root = folder("followup")
+            let workspace = Script().workspace(store(root.appendingPathComponent("drafts")))
+            defer {
+                workspace.panes.forEach { $0.retire() }
+                try? files.removeItem(at: root)
+            }
+            do { try body(root, workspace) }
+            catch { check(false, "Unexpected fixture or I/O error: \(error)") }
+        }
+
+        test("Save As consent is specific to the link target shown") {
+            example { root, workspace in
+                let a = root.appendingPathComponent("A.txt")
+                let b = root.appendingPathComponent("B.txt")
+                let link = root.appendingPathComponent("choice.txt")
+                try Data("A".utf8).write(to: a)
+                try Data("B".utf8).write(to: b)
+                try files.createSymbolicLink(at: link, withDestinationURL: a)
+                let pane = workspace.newTab(nil)
+                type(pane, "mine")
+                workspace.dialogs.destination = { _ in link }
+                var asked = false
+                workspace.dialogs.ask = { prompt, _ in
+                    guard !asked, prompt.detail.contains("A.txt"),
+                          prompt.buttons.contains(where: { $0.choice == .throughLink }) else { return .cancel }
+                    asked = true
+                    do {
+                        try files.removeItem(at: link)
+                        try files.createSymbolicLink(at: link, withDestinationURL: b)
+                    } catch { check(false, "Cannot switch fixture link: \(error)"); return .cancel }
+                    return .throughLink
+                }
+                _ = workspace.save(pane: pane, forcingPanel: true)
+                expectTrue(asked)
+                expectEqual(text(b), "B", "B was never approved")
+                expectTrue(text(a) == "A" || text(a) == "mine")
+            }
+        }
+
+        test("Put It Back cannot overwrite a file restored during the prompt") {
+            example { root, workspace in
+                let a = root.appendingPathComponent("A.txt")
+                try Data("old".utf8).write(to: a)
+                let pane = workspace.newTab(nil)
+                try pane.loadDocument(from: a)
+                replaceAll(pane, "local")
+                try files.removeItem(at: a)
+                var asked = false
+                workspace.dialogs.ask = { prompt, _ in
+                    guard !asked, prompt.buttons.contains(where: { $0.choice == .recreate })
+                    else { return .cancel }
+                    asked = true
+                    do { try Data("restored".utf8).write(to: a) }
+                    catch { check(false, "Cannot restore fixture: \(error)"); return .cancel }
+                    return .recreate
+                }
+                expectFalse(workspace.save(pane: pane, forcingPanel: false))
+                expectTrue(asked)
+                expectEqual(text(a), "restored")
+                expectTrue(pane.isDirty && pane.textView.string == "local")
+            }
+        }
+
+        test("a same-byte replacement supersedes the former identity") {
+            example { root, workspace in
+                let a = root.appendingPathComponent("A.txt")
+                let old = root.appendingPathComponent("old.txt")
+                try Data("same".utf8).write(to: a)
+                let pane = workspace.newTab(nil)
+                try pane.loadDocument(from: a)
+                try files.moveItem(at: a, to: old)
+                try Data("same".utf8).write(to: a)
+                pane.checkDisk(canAsk: false)
+                expectTrue(TextFile.Identity(of: old) != TextFile.Identity(of: a))
+                expectEqual(pane.fileIdentity, TextFile.Identity(of: a))
+                try files.removeItem(at: a)
+                try files.createSymbolicLink(at: a, withDestinationURL: old)
+                replaceAll(pane, "local")
+                withAutosave(true) { pane.flushAutosave(quietly: true) }
+                expectEqual(text(old), "same", "must not follow a stale identity")
+                expectTrue(pane.isDirty)
+            }
+        }
+
+        test("opening a moved file before the watcher runs reveals its existing pane") {
+            example { root, workspace in
+                let a = root.appendingPathComponent("A.txt")
+                let moved = root.appendingPathComponent("moved.txt")
+                try Data("same".utf8).write(to: a)
+                let original = workspace.newTab(nil)
+                try original.loadDocument(from: a)
+                try files.moveItem(at: a, to: moved)
+                try files.createSymbolicLink(at: a, withDestinationURL: moved)
+                workspace.open(url: moved)
+                expectEqual(workspace.panes.count, 1)
+                expectTrue(workspace.currentPane === original)
+            }
+        }
+
+        test("emptying a line between CR and LF preserves both breaks on reopen") {
+            let (original, endings) = LineEndings.normalize("a\rb\nc")
+            let edited = "a\n\nc"
+            let output = endings.realigned(from: original, to: edited).apply(to: edited)
+            expectEqual(Data(LineEndings.normalize(output).text.utf8), Data(edited.utf8))
+        }
+
+        test("a distinct Unicode scalar sequence is a real local edit") {
+            example { root, workspace in
+                let a = root.appendingPathComponent("A.txt")
+                try Data("old".utf8).write(to: a)
+                let pane = workspace.newTab(nil)
+                try pane.loadDocument(from: a)
+                let local = "e\u{0301}"
+                let external = "\u{00E9}"
+                replaceAll(pane, local)
+                expectEqual(Data(pane.storage.string.utf8), Data(local.utf8), "fixture")
+                try Data(external.utf8).write(to: a)
+                pane.checkDisk(canAsk: false)
+                expectTrue(pane.isDirty)
+                expectEqual(Data(pane.storage.string.utf8), Data(local.utf8))
+                expectEqual(bytes(a), Data(external.utf8))
+            }
+        }
+    }
+}
+
+private func secondReviewTests() {
+    suite("Second review — wider cases") {
+
+        func setUp(_ autosave: Bool = false, _ body: (URL, Script, WorkspaceViewController) -> Void) {
+            let root = folder("second")
+            let script = Script()
+            let workspace = script.workspace(store(root.appendingPathComponent("drafts")))
+            withAutosave(autosave) { body(root, script, workspace) }
+            workspace.panes.forEach { $0.retire() }
+            try? files.removeItem(at: root)
+        }
+        func put(_ text: String, _ url: URL) { try? Data(text.utf8).write(to: url, options: .atomic) }
+        /// Answers with `choices` in turn, doing something just before each.
+        func answer(_ workspace: WorkspaceViewController, _ choices: [(Prompt.Choice, () -> Void)]) -> () -> Int {
+            var asked = 0
+            workspace.dialogs.ask = { _, _ in
+                defer { asked += 1 }
+                guard asked < choices.count else { return .cancel }
+                choices[asked].1()
+                return choices[asked].0
+            }
+            return { asked }
+        }
+
+        test("a yes to a link covers that file as it was, by symlink or alias") {
+            enum Change: CaseIterable { case none, otherTarget, otherContents }
+            for isAlias in [false, true] {
+                for change in Change.allCases {
+                    setUp { root, _, workspace in
+                        let (a, b) = (root.appendingPathComponent("A.txt"), root.appendingPathComponent("B.txt"))
+                        put("A", a)
+                        put("B", b)
+                        let make = { isAlias ? alias(to: $0, in: root, named: "link.txt") : symlink(to: $0, in: root) }
+                        let link = make(a)
+                        let pane = workspace.newTab(nil)
+                        type(pane, "mine")
+                        workspace.dialogs.destination = { _ in link }
+                        _ = answer(workspace, [(.throughLink, {
+                            switch change {
+                            case .none: break
+                            case .otherTarget: try? files.removeItem(at: link); _ = make(b)
+                            case .otherContents: put("newer", a)
+                            }
+                        })])
+                        expectEqual(workspace.save(pane: pane, forcingPanel: true), change == .none)
+                        expectEqual(text(a), change == .none ? "mine" : change == .otherContents ? "newer" : "A")
+                        expectEqual(text(b), "B")
+                        expectTrue(TextFile.isLink(link))
+                    }
+                }
+            }
+        }
+
+        test("a destination that changes during another question is not written") {
+            setUp { root, _, workspace in
+                let (own, target) = (root.appendingPathComponent("own.txt"), root.appendingPathComponent("to.txt"))
+                try? "é".data(using: .isoLatin1)!.write(to: own)
+                put("theirs", target)
+                workspace.open(url: own)
+                let pane = workspace.currentPane!
+                type(pane, "שלום")
+                workspace.dialogs.destination = { _ in target }
+                _ = answer(workspace, [(.convert, { put("newer", target) })])
+                expectFalse(workspace.save(pane: pane, forcingPanel: true))
+                expectEqual(text(target), "newer")
+                _ = answer(workspace, [(.convert, {})])
+                expectTrue(workspace.save(pane: pane, forcingPanel: true))
+                expectEqual(text(target), "שלוםé")
+            }
+        }
+
+        test("Put It Back creates, and only creates") {
+            for (returned, saved) in [(nil, true), ("local", true), ("old", true), ("other", false)] as [(String?, Bool)] {
+                setUp { root, _, workspace in
+                    let a = root.appendingPathComponent("A.txt")
+                    put("old", a)
+                    workspace.open(url: a)
+                    let pane = workspace.currentPane!
+                    replaceAll(pane, "local")
+                    try? files.removeItem(at: a)
+                    let asked = answer(workspace, [(.recreate, { if let returned { put(returned, a) } })])
+                    expectEqual(workspace.save(pane: pane, forcingPanel: false), saved, returned ?? "nothing")
+                    expectEqual(text(a), saved ? "local" : "other")
+                    expectEqual([pane.isDirty, asked() == 2], [!saved, !saved], "asked again about the new file")
+                    expectEqual(pane.textView.string, "local")
+                }
+            }
+            let taken = file("taken")
+            var refused = false
+            do { try TextFile.write(Data("x".utf8), format: TextFormat(), to: taken, expecting: [.absent]) }
+            catch SaveProblem.changedOnDisk { refused = true } catch {}
+            expectTrue(refused)
+            expectEqual(text(taken), "taken")
+        }
+
+        test("Replace covers the version it was asked about") {
+            setUp { root, _, workspace in
+                let a = root.appendingPathComponent("A.txt")
+                put("old", a)
+                workspace.open(url: a)
+                let pane = workspace.currentPane!
+                replaceAll(pane, "local")
+                put("second", a)
+                let asked = answer(workspace, [(.overwrite, {}), (.overwrite, { put("third", a) })])
+                expectFalse(workspace.save(pane: pane, forcingPanel: false))
+                expectEqual([asked(), pane.isDirty ? 1 : 0], [3, 1])
+                expectEqual(text(a), "third")
+                _ = answer(workspace, [(.overwrite, {}), (.overwrite, {})])
+                expectTrue(workspace.save(pane: pane, forcingPanel: false))
+                expectEqual(text(a), "local")
+            }
+        }
+
+        test("every small edit reads back as it was typed") {
+            func all(_ pieces: [String], upTo length: Int) -> [String] {
+                var (result, last) = ([""], [""])
+                for _ in 0..<length {
+                    last = last.flatMap { start in pieces.map { start + $0 } }
+                    result += last
+                }
+                return result
+            }
+            var wrong: [String] = []
+            for source in all(["a", "b", "\r", "\n", "\r\n"], upTo: 4) {
+                let (original, endings) = LineEndings.normalize(source)
+                for edited in all(["a", "\n"], upTo: 4) {
+                    let once = endings.realigned(from: original, to: edited)
+                    let written = once.apply(to: edited)
+                    let twice = once.realigned(from: edited, to: edited).apply(to: edited)
+                    let undone = once.realigned(from: edited, to: original).apply(to: original)
+                    if !LineEndings.normalize(written).text.utf8.elementsEqual(edited.utf8)
+                        || !twice.utf8.elementsEqual(written.utf8)
+                        || !LineEndings.normalize(undone).text.utf8.elementsEqual(original.utf8) {
+                        wrong.append("\(source.debugDescription) → \(edited.debugDescription)")
+                    }
+                }
+            }
+            expectEqual(wrong.prefix(5).joined(separator: ", "), "")
+        }
+
+        test("emptying a line leaves the other lines' terminators alone") {
+            let kinds = ["\r", "\n", "\r\n"]
+            for a in kinds { for b in kinds { for c in kinds {
+                let (original, endings) = LineEndings.normalize("a\(a)b\(b)c\(c)d")
+                let edited = "a\n\nc\nd"
+                let written = endings.realigned(from: original, to: edited).apply(to: edited)
+                let middle = a == "\r" && b == "\n" ? "\r\n" : b
+                expectTrue(written.utf8.elementsEqual("a\(a)\(middle)c\(c)d".utf8), (a + b + c).debugDescription)
+            } } }
+        }
+
+        test("a moved file has one tab, whichever way it is come across") {
+            for isAlias in [false, true] {
+                for checksFirst in [false, true] {
+                    setUp { root, script, workspace in
+                        let (a, moved) = (root.appendingPathComponent("A.txt"), root.appendingPathComponent("moved.txt"))
+                        put("same", a)
+                        workspace.open(url: a)
+                        let pane = workspace.currentPane!
+                        try? files.moveItem(at: a, to: moved)
+                        _ = isAlias ? alias(to: moved, in: root, named: "A.txt")
+                            : { try? files.createSymbolicLink(at: a, withDestinationURL: moved); return a }()
+                        if checksFirst { pane.checkDisk(canAsk: false) }
+
+                        let other = script.workspace(store(folder("other")))
+                        let theirs = other.newTab(nil)
+                        type(theirs, "theirs")
+                        script.destinations = [moved]
+                        expectFalse(other.save(pane: theirs, forcingPanel: true), "Save As from another window")
+                        expectEqual(text(moved), "same")
+                        other.open(url: moved)
+                        expectEqual([other.panes.count, workspace.panes.count], [1, 1])
+                        expectEqual(pane.url?.lastPathComponent, "moved.txt")
+                        type(pane, "x")
+                        expectNotNil(try? pane.save())
+                        expectEqual(text(moved), "xsame")
+                        theirs.retire()
+                    }
+                }
+            }
+        }
+
+        test("a link to an unrelated file does not make that file this document's") {
+            setUp { root, script, workspace in
+                let (a, b) = (root.appendingPathComponent("A.txt"), root.appendingPathComponent("B.txt"))
+                put("same", a)
+                put("same", b)
+                workspace.open(url: a)
+                let pane = workspace.currentPane!
+                try? files.removeItem(at: a)
+                try? files.createSymbolicLink(at: a, withDestinationURL: b)
+                workspace.open(url: b)
+                expectEqual(workspace.panes.count, 2)
+                expectEqual(pane.url?.lastPathComponent, "A.txt")
+            }
+        }
+
+        test("after a same-byte replacement the new file can be followed") {
+            setUp { root, _, workspace in
+                let (a, moved) = (root.appendingPathComponent("A.txt"), root.appendingPathComponent("moved.txt"))
+                put("same", a)
+                workspace.open(url: a)
+                let pane = workspace.currentPane!
+                put("same", a)
+                pane.checkDisk()
+                try? files.moveItem(at: a, to: moved)
+                workspace.open(url: moved)
+                expectTrue(workspace.panes == [pane])
+                expectEqual(pane.url?.lastPathComponent, "moved.txt")
+            }
+        }
+
+        test("a different file without permission is picked up once it has it") {
+            for edited in [false, true] {
+                for removedFirst in [false, true] {
+                    setUp { root, _, workspace in
+                        let (a, new) = (root.appendingPathComponent("A.txt"), root.appendingPathComponent("new.txt"))
+                        put("old", a)
+                        workspace.open(url: a)
+                        let pane = workspace.currentPane!
+                        if edited { type(pane, "x") }
+                        put("new", new)
+                        chmod(new.path, 0)
+                        if removedFirst {
+                            try? files.removeItem(at: a)
+                            wait { pane.fileState == .missing }
+                        }
+                        rename(new.path, a.path)
+                        wait { pane.fileState == .unreadable }
+                        expectEqual(pane.fileState, .unreadable)
+                        chmod(a.path, 0o600)
+                        wait { pane.fileState == .present }
+                        expectEqual(pane.fileState, .present)
+                        expectEqual(pane.textView.string, edited ? "xold" : "new")
+                        expectEqual(pane.isDirty, edited)
+                    }
+                }
+            }
+        }
+
+        test("a file that grows very large is loaded only on a yes, asked once") {
+            setUp { root, script, workspace in
+                let a = root.appendingPathComponent("A.txt")
+                put("small", a)
+                workspace.open(url: a)
+                let pane = workspace.currentPane!
+                put(String(repeating: "a", count: TextFile.largeLine + 1), a)
+                pane.checkDisk()
+                pane.checkDisk()
+                expectEqual([script.asked.count, pane.storage.length], [1, 5])
+                expectEqual(pane.fileState, .tooLarge)
+                put("b", a)
+                truncate(a.path, off_t(TextFile.largeSize + 1))
+                pane.checkDisk()
+                pane.checkDisk()
+                expectEqual([script.asked.count, pane.storage.length], [2, 5])
+                put("small again", a)
+                pane.checkDisk()
+                expectEqual(pane.textView.string, "small again")
+                script.answers = [.open]
+                put(String(repeating: "b", count: TextFile.largeLine + 1), a)
+                pane.checkDisk()
+                expectEqual(pane.storage.length, TextFile.largeLine + 1)
+                expectEqual(pane.fileState, .present)
+            }
+        }
+    }
+}
+
 func saveSafetyTests() {
+    secondReviewTests()
+    review0c717f2Tests()
     draftSafetyTests()
     conflictTests()
     fidelityTests()
