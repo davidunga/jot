@@ -94,7 +94,7 @@ func menuTests() {
             expectEqual(themeRow.control.selectedSegment, 1, "follows a change made elsewhere")
 
             Settings.shared.fontSize = 15
-            click(sizeRow, 2)
+            click(sizeRow, 1)
             expectEqual(Settings.shared.fontSize, 16)
             for row in [themeRow, sizeRow] {
                 for segment in 0..<3 {
@@ -104,7 +104,7 @@ func menuTests() {
             }
             click(sizeRow, 0)
             expectEqual(Settings.shared.fontSize, 15)
-            click(sizeRow, 1)
+            click(sizeRow, 2)
             expectEqual(Settings.shared.fontSize, Settings.defaultFontSize)
         }
 
