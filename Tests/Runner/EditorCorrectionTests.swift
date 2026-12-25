@@ -176,6 +176,21 @@ func editorCorrectionTests() {
             expectEqual(lines.textView.string, "a\nb\nc")
         }
 
+        test("the editor leaves the cursor alone under an open menu") {
+            let sample = pane("text")
+            let event = NSEvent.enterExitEvent(with: .cursorUpdate, location: .zero, modifierFlags: [],
+                                               timestamp: 0, windowNumber: 0, context: nil,
+                                               eventNumber: 0, trackingNumber: 0, userData: nil)!
+            let menu = NSMenu()
+            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+            expectTrue(MenuTracking.isActive)
+            NSCursor.iBeam.set()
+            sample.textView.cursorUpdate(with: event)
+            expectTrue(NSCursor.current == .arrow)
+            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+            expectFalse(MenuTracking.isActive)
+        }
+
         test("a paste is one undo step") {
             let sample = pane()
             type(sample, "ab")

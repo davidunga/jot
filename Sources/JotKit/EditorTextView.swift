@@ -1,5 +1,21 @@
 import AppKit
 
+/// Whether a menu is open anywhere in the app.
+enum MenuTracking {
+    private(set) static var isActive = false
+
+    /// Evaluated once, by the first editor.
+    static let observe: Void = {
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { _ in
+            isActive = true
+        }
+        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { _ in
+            isActive = false
+        }
+    }()
+}
+
 final class EditorTextView: NSTextView {
 
     weak var pane: EditorPane?
@@ -17,6 +33,7 @@ final class EditorTextView: NSTextView {
     // MARK: - Configuration
 
     func configureForCode() {
+        MenuTracking.observe
         isRichText = false
         importsGraphics = false
         allowsUndo = true
@@ -46,6 +63,18 @@ final class EditorTextView: NSTextView {
         insertionPointColor = theme.caret
         selectedTextAttributes = [.backgroundColor: theme.selection]
         needsDisplay = true
+    }
+
+    // MARK: - Cursor
+
+    /// Some menus stay open while what they change is redrawn beneath them.
+    /// AppKit then asks for a cursor here, as if the menu were not in between.
+    override func cursorUpdate(with event: NSEvent) {
+        if MenuTracking.isActive {
+            NSCursor.arrow.set()
+        } else {
+            super.cursorUpdate(with: event)
+        }
     }
 
     // MARK: - Typing
