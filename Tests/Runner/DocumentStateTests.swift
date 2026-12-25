@@ -160,7 +160,7 @@ func documentStateTests() {
 
         test("a restored draft comes back unsaved") {
             let pane = makePane()
-            pane.restore(draft: DraftStore.Draft(id: UUID(),
+            pane.restore(draft: DraftStore.Draft(id: UUID().uuidString,
                                                  text: "half a thought",
                                                  languageID: "python",
                                                  direction: DirectionMode.forceRTL.rawValue,
@@ -173,7 +173,7 @@ func documentStateTests() {
 
         test("drafts come back in the order they were created") {
             let store = DraftStore(directory: scratchDirectory("order"))
-            let ids = (0..<3).map { _ in UUID() }
+            let ids = (0..<3).map { _ in UUID().uuidString }
             for (index, id) in ids.enumerated().reversed() {
                 try? store.write(DraftStore.Draft(id: id,
                                                   text: "draft \(index)",
@@ -187,7 +187,7 @@ func documentStateTests() {
         test("removing a draft clears both of its files") {
             let directory = scratchDirectory("remove")
             let store = DraftStore(directory: directory)
-            let id = UUID()
+            let id = UUID().uuidString
             try? store.write(DraftStore.Draft(id: id, text: "gone soon",
                                               languageID: "plain", direction: 0, createdAt: 0))
             store.remove(id: id)

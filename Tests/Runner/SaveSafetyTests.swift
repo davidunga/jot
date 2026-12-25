@@ -163,9 +163,9 @@ private func draftSafetyTests() {
         test("losing only the metadata still leaves the text safe, once") {
             let directory = folder("sidecar")
             let drafts = store(directory)
-            let id = UUID()
+            let id = UUID().uuidString
             // A directory squatting on the sidecar's path makes just that write fail.
-            let sidecar = directory.appendingPathComponent("\(id.uuidString).json")
+            let sidecar = directory.appendingPathComponent("\(id).json")
             try? files.createDirectory(at: sidecar.appendingPathComponent("x"), withIntermediateDirectories: true)
             let workspace = Script().workspace(drafts)
             let pane = workspace.newTab(nil)
@@ -244,7 +244,7 @@ private func draftSafetyTests() {
         test("a draft that cannot be deleted does not come back") {
             let directory = folder("undeletable")
             let drafts = store(directory)
-            let id = UUID()
+            let id = UUID().uuidString
             _ = try? drafts.write(.init(id: id, text: "thrown away", languageID: "plain",
                                         direction: 0, createdAt: 0))
             try? files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
@@ -253,6 +253,27 @@ private func draftSafetyTests() {
             try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
             expectTrue(drafts.loadAll().isEmpty)
             expectEqual((try? files.contentsOfDirectory(atPath: directory.path))?.count, 0, "swept up")
+        }
+
+        test("drafts are named for when they were started") {
+            let directory = folder("names")
+            let drafts = store(directory)
+            let workspace = Script().workspace(drafts)
+            for words in ["a", "b"] {
+                let pane = workspace.newTab(nil)
+                type(pane, words)
+                pane.flushAutosave()
+            }
+            let names = drafts.loadAll().map(\.id)
+            expectEqual(Set(names).count, 2, "even in the same second")
+            for name in names {
+                expectTrue(name.range(of: #"^\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d( \d+)?$"#,
+                                      options: .regularExpression) != nil, name)
+            }
+            let date = Date(timeIntervalSince1970: 0)
+            let first = store(directory).newName(for: date)
+            try? "x".write(to: directory.appendingPathComponent(first + ".txt"), atomically: true, encoding: .utf8)
+            expectEqual(store(directory).newName(for: date), first + " 2", "never over an existing draft")
         }
 
         test("drafts left by earlier versions all come back") {
@@ -292,7 +313,9 @@ private func conflictTests() {
 
                 pane.flushAutosave()
                 pane.flushAutosave()
-                expectEqual(script.notices.count, 1, "said once")
+                pane.checkDisk()
+                pane.checkDisk()
+                expectEqual(script.asked.count, 1, "asked once")
                 NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: nil)
                 expectFalse(WorkspaceViewController.prepareToClose([workspace]))
                 workspace.closeTab(at: workspace.selectedIndex)
@@ -305,6 +328,49 @@ private func conflictTests() {
                 script.destinations = [copy]
                 expectTrue(workspace.save(pane: pane, forcingPanel: false))
                 expectEqual([text(target), text(copy)], ["B", "C"])
+            }
+        }
+
+        test("a tab with no edits follows its file") {
+            let target = file("one\ntwo\n")
+            let script = Script()
+            let workspace = script.workspace(store(folder("drafts")))
+            workspace.open(url: target)
+            let pane = workspace.currentPane!
+            pane.textView.setSelectedRange(NSRange(location: 4, length: 0))
+            for (round, atomic) in [false, true, true].enumerated() {
+                // Nobody asks: the watch on the file has to notice by itself,
+                // and to go on working once the file has been replaced.
+                try? Data("one\ntwo\nround \(round)\n".utf8).write(to: target, options: atomic ? .atomic : [])
+                let deadline = Date().addingTimeInterval(3)
+                while !pane.textView.string.contains("round \(round)"), Date() < deadline {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                }
+                expectEqual(pane.textView.string, "one\ntwo\nround \(round)\n")
+            }
+            expectEqual(pane.textView.selectedRange().location, 4, "the caret stays")
+            expectFalse(pane.isDirty)
+            expectTrue(script.asked.isEmpty)
+        }
+
+        test("an edited tab asks as soon as its file changes") {
+            withAutosave(false) {
+                let target = file("A")
+                let script = Script()
+                let workspace = script.workspace(store(folder("drafts")))
+                workspace.open(url: target)
+                let pane = workspace.currentPane!
+                replaceAll(pane, "C")
+                try? Data("B".utf8).write(to: target)
+                pane.checkDisk(canAsk: false)
+                expectTrue(script.asked.isEmpty, "not while the user is elsewhere")
+                pane.checkDisk()
+                expectEqual(script.asked.map(\.title), ["“note.txt” has changed on disk."])
+                expectEqual([text(target), pane.textView.string], ["B", "C"])
+                script.answers = [.reload, .reload]
+                try? Data("D".utf8).write(to: target)
+                pane.checkDisk()
+                expectEqual(pane.textView.string, "D", "a further change asks again")
             }
         }
 

@@ -48,7 +48,7 @@ final class TabBarView: NSView {
 
     private var frames: [NSRect] = []
     private(set) var plusFrame: NSRect = .zero
-    /// The button listing every tab, shown only when they do not all fit.
+    /// The button listing every tab, always at the far right.
     private(set) var overflowFrame: NSRect = .zero
     /// The part of the bar tabs are drawn in, and how far they are scrolled
     /// under it.
@@ -59,6 +59,7 @@ final class TabBarView: NSView {
     private var hoverIndex: Int?
     private var hoverIsClose = false
     private var hoverPlus = false
+    private var hoverOverflow = false
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -79,23 +80,16 @@ final class TabBarView: NSView {
     private func layoutTabs() {
         frames.removeAll(keepingCapacity: true)
         let height = bounds.height
-        let available = max(0, bounds.width - edgeInset * 2 - plusWidth - 12)
+        let available = max(0, bounds.width - edgeInset * 2 - plusWidth - overflowWidth)
         let count = CGFloat(items.count)
         let width = max(minimumTabWidth, min(200, available / max(count, 1)))
 
-        // When the tabs no longer fit, the two buttons hold their place at the
-        // right and the tabs scroll beneath what is left.
-        if count * width > available {
-            let end = bounds.width - edgeInset - plusWidth
-            plusFrame = NSRect(x: end, y: 0, width: plusWidth, height: height)
-            overflowFrame = NSRect(x: end - overflowWidth, y: 0, width: overflowWidth, height: height)
-            strip = NSRect(x: edgeInset, y: 0,
-                           width: max(0, overflowFrame.minX - edgeInset), height: height)
-        } else {
-            plusFrame = NSRect(x: edgeInset + count * width, y: 0, width: plusWidth, height: height)
-            overflowFrame = .zero
-            strip = NSRect(x: edgeInset, y: 0, width: count * width, height: height)
-        }
+        // The plus follows the last tab until they no longer fit. From then on
+        // it stays put, and the tabs scroll in the space before it.
+        strip = NSRect(x: edgeInset, y: 0, width: min(count * width, available), height: height)
+        plusFrame = NSRect(x: strip.maxX, y: 0, width: plusWidth, height: height)
+        overflowFrame = NSRect(x: bounds.width - edgeInset - overflowWidth, y: 0,
+                               width: overflowWidth, height: height)
         scrollOffset = max(0, min(scrollOffset, count * width - strip.width))
 
         for index in items.indices {
@@ -164,7 +158,7 @@ final class TabBarView: NSView {
         }
 
         drawPlus()
-        if !overflowFrame.isEmpty { drawOverflowChevron() }
+        drawOverflowChevron()
 
         // A single 1pt contour: it runs along the bottom, turns up and over the
         // active tab, and continues out to the far edge — so the active tab is
@@ -247,7 +241,7 @@ final class TabBarView: NSView {
         let showsClose = hoverIndex == index
         if showsClose {
             drawCloseGlyph(in: indicator,
-                           trash: item.closesToTrash,
+                           trash: item.closesToTrash, theme: theme,
                            color: hoverIsClose ? theme.tabActiveForeground : theme.tabInactiveForeground,
                            highlighted: hoverIsClose)
         } else if item.isDirty {
@@ -257,7 +251,7 @@ final class TabBarView: NSView {
         }
     }
 
-    private func drawCloseGlyph(in rect: NSRect, trash: Bool, color: NSColor, highlighted: Bool) {
+    fileprivate func drawCloseGlyph(in rect: NSRect, trash: Bool, theme: Theme, color: NSColor, highlighted: Bool) {
         if highlighted {
             theme.foreground.withAlphaComponent(0.12).setFill()
             NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
@@ -330,7 +324,7 @@ final class TabBarView: NSView {
         path.lineWidth = 1.4
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
-        theme.tabInactiveForeground.setStroke()
+        (hoverOverflow ? theme.tabActiveForeground : theme.tabInactiveForeground).setStroke()
         path.stroke()
     }
 
@@ -341,7 +335,7 @@ final class TabBarView: NSView {
         return frames.firstIndex { $0.contains(point) }
     }
 
-    /// Every tab by name, for when they do not all fit.
+    /// Every tab by name, each with the close button it has in the strip.
     func overflowMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -351,6 +345,11 @@ final class TabBarView: NSView {
             entry.tag = index
             entry.state = index == selectedIndex ? .on : .off
             entry.toolTip = item.tooltip
+            entry.view = TabMenuRow(item: item, isSelected: index == selectedIndex, bar: self,
+                                    select: { [weak self] in
+                guard let self else { return }
+                self.delegate?.tabBar(self, didSelectTabAt: index)
+            }, close: { [weak self] in self?.closeFromMenu(index) })
             menu.addItem(entry)
         }
         return menu
@@ -360,12 +359,22 @@ final class TabBarView: NSView {
         delegate?.tabBar(self, didSelectTabAt: sender.tag)
     }
 
+    /// Runs once the menu is out of the way, since closing may have a question
+    /// to ask. The menu then comes back, so several can be closed in a row.
+    private func closeFromMenu(_ index: Int) {
+        let count = items.count
+        delegate?.tabBar(self, didCloseTabAt: index)
+        if items.count < count, window != nil { showOverflowMenu() }
+    }
+
     private func showOverflowMenu() {
-        overflowMenu().popUp(positioning: nil, at: NSPoint(x: overflowFrame.minX, y: bounds.maxY), in: self)
+        let menu = overflowMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: overflowFrame.maxX - menu.size.width, y: bounds.maxY),
+                   in: self)
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard !overflowFrame.isEmpty else { return super.scrollWheel(with: event) }
+        guard CGFloat(items.count) * (frames.first?.width ?? 0) > strip.width else { return super.scrollWheel(with: event) }
         let delta = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
             ? event.scrollingDeltaX : event.scrollingDeltaY
         scrollOffset -= event.hasPreciseScrollingDeltas ? delta : delta * 10
@@ -456,19 +465,22 @@ final class TabBarView: NSView {
         let newHover = tabIndex(at: point)
         let newHoverClose = newHover.map { closeRect(in: frames[$0]).contains(point) } ?? false
         let newPlus = plusFrame.contains(point)
-        if newHover != hoverIndex || newHoverClose != hoverIsClose || newPlus != hoverPlus {
+        let newOverflow = overflowFrame.contains(point)
+        if newOverflow != hoverOverflow || newHover != hoverIndex || newHoverClose != hoverIsClose || newPlus != hoverPlus {
             hoverIndex = newHover
             hoverIsClose = newHoverClose
             hoverPlus = newPlus
+            hoverOverflow = newOverflow
             needsDisplay = true
         }
     }
 
     override func mouseExited(with event: NSEvent) {
-        if hoverIndex != nil || hoverPlus {
+        if hoverIndex != nil || hoverPlus || hoverOverflow {
             hoverIndex = nil
             hoverIsClose = false
             hoverPlus = false
+            hoverOverflow = false
             needsDisplay = true
         }
     }
@@ -486,6 +498,112 @@ extension TabBarView: NSViewToolTipOwner {
             return "Move to Trash"
         }
         return items[index].tooltip
+    }
+}
+
+// MARK: - Tab list
+
+/// A tab in the list of all of them: click to go to it, or on its button to
+/// close it.
+final class TabMenuRow: NSView {
+    private let item: TabItem
+    private let isSelected: Bool
+    private let bar: TabBarView
+    private let select: () -> Void
+    private let close: () -> Void
+    private var hoverIsClose = false
+
+    static let size = NSSize(width: 280, height: 24)
+
+    init(item: TabItem, isSelected: Bool, bar: TabBarView,
+         select: @escaping () -> Void, close: @escaping () -> Void) {
+        self.item = item
+        self.isSelected = isSelected
+        self.bar = bar
+        self.select = select
+        self.close = close
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        autoresizingMask = .width
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menuItem)
+        setAccessibilityLabel(item.isDirty ? "\(item.title), edited" : item.title)
+        setAccessibilityCustomActions([
+            NSAccessibilityCustomAction(name: closeLabel) { [weak self] in self?.perform(close); return true }
+        ])
+        toolTip = item.tooltip
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    private var closeLabel: String { item.closesToTrash ? "Move to Trash" : "Close Tab" }
+    override var isFlipped: Bool { true }
+
+    var closeRect: NSRect { NSRect(x: bounds.maxX - 28, y: bounds.midY - 8, width: 16, height: 16) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let isHighlighted = enclosingMenuItem?.isHighlighted ?? false
+        if isHighlighted {
+            NSColor.selectedContentBackgroundColor.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 5, yRadius: 5).fill()
+        }
+        let color: NSColor = isHighlighted ? .selectedMenuItemTextColor : .labelColor
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingMiddle
+        style.baseWritingDirection = .leftToRight
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.menuFont(ofSize: 0), .foregroundColor: color, .paragraphStyle: style
+        ]
+        if isSelected { ("✓" as NSString).draw(at: NSPoint(x: 11, y: 3), withAttributes: attributes) }
+        (item.title as NSString).draw(in: NSRect(x: 28, y: 3, width: closeRect.minX - 48, height: 18),
+                                      withAttributes: attributes)
+        if item.isDirty {
+            color.withAlphaComponent(0.6).setFill()
+            NSBezierPath(ovalIn: NSRect(x: closeRect.minX - 13, y: bounds.midY - 3, width: 6, height: 6)).fill()
+        }
+        if hoverIsClose {
+            color.withAlphaComponent(0.2).setFill()
+            NSBezierPath(roundedRect: closeRect, xRadius: 4, yRadius: 4).fill()
+        }
+        bar.drawCloseGlyph(in: closeRect, trash: item.closesToTrash, theme: bar.theme,
+                           color: color, highlighted: false)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways],
+                                       owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        hoverIsClose = closeRect.contains(convert(event.locationInWindow, from: nil))
+        needsDisplay = true
+    }
+    override func mouseExited(with event: NSEvent) {
+        hoverIsClose = false
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        click(at: convert(event.locationInWindow, from: nil))
+    }
+
+    func click(at point: NSPoint) {
+        perform(closeRect.insetBy(dx: -3, dy: -3).contains(point) ? close : select)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        perform(select)
+        return true
+    }
+
+    /// After the menu has finished closing.
+    private func perform(_ action: @escaping () -> Void) {
+        guard let menu = enclosingMenuItem?.menu else { return }
+        menu.cancelTracking()
+        DispatchQueue.main.async(execute: action)
     }
 }
 
@@ -535,9 +653,7 @@ extension TabBarView {
             }
             tab.setAccessibilityCustomActions([close])
         }
-        if !overflowFrame.isEmpty {
-            _ = add(.menuButton, "All Tabs", overflowFrame) { [weak self] in self?.showOverflowMenu() }
-        }
+        _ = add(.menuButton, "All Tabs", overflowFrame) { [weak self] in self?.showOverflowMenu() }
         _ = add(.button, "New Tab", plusFrame) { [weak self] in
             guard let self else { return }
             self.delegate?.tabBarDidRequestNewTab(self)

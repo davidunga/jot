@@ -16,6 +16,8 @@ protocol EditorPaneDelegate: AnyObject {
     func editorPaneDidChangeState(_ pane: EditorPane)
     func editorPaneDidChangeSelection(_ pane: EditorPane)
     func editorPane(_ pane: EditorPane, autosaveDidFail error: Error)
+    /// The file was changed elsewhere while this tab has edits of its own.
+    func editorPaneDidFindConflict(_ pane: EditorPane)
 }
 
 /// One open document: its text stack, its view hierarchy, and everything the
@@ -45,6 +47,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     private var diskRevision: SHA256.Digest?
     private(set) var fileIdentity: TextFile.Identity?
     private var isExact = true
+    private var fileWatch: DispatchSourceFileSystemObject?
+    private var pendingDiskCheck: DispatchWorkItem?
+    /// The outside revision already asked about, so that it is asked about once.
+    private var reportedRevision: SHA256.Digest?
 
     /// Where untitled work is mirrored. Injectable so tests can point a pane at
     /// a scratch directory instead of the user's Application Support folder.
@@ -89,10 +95,9 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// late flush cannot bring back what the user has thrown away.
     private(set) var isRetired = false
 
-    /// Settled before the first write is attempted, so that retries after a
+    /// Settled when the first write is attempted, so that retries after a
     /// failure land on the same file.
-    private var draftID = UUID()
-    private var draftMayExist = false
+    private var draftID: String?
     private var draftCreatedAt = Date().timeIntervalSince1970
     /// The text now in the editor has not reached the draft store. An earlier
     /// version of it being there does not count.
@@ -119,11 +124,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     var title: String {
-        url?.lastPathComponent ?? openingLine(limit: 32) ?? "Untitled"
-    }
-
-    var suggestedFileName: String {
-        url?.lastPathComponent ?? DraftStore.fileName(for: storage.string)
+        url?.lastPathComponent ?? "Untitled"
     }
 
     /// What tells one untitled document from another: the first line with
@@ -202,6 +203,8 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
                            name: .jotSettingsChanged, object: nil)
         // Switching away from Edt is as good a moment to write as a pause in
         // typing, and a more likely one to precede the app going away.
+        center.addObserver(self, selector: #selector(applicationDidBecomeActive),
+                           name: NSApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(applicationWillResignActive),
                            name: NSApplication.willResignActiveNotification, object: nil)
 
@@ -215,6 +218,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
 
     deinit {
         autosaveTimer?.invalidate()
+        fileWatch?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -287,6 +291,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         // Turning autosave on should not wait for the next keystroke to take
         // effect on a document that is already dirty.
         if isDirty { scheduleAutosave() }
+    }
+
+    @objc private func applicationDidBecomeActive() {
+        scheduleDiskCheck()
     }
 
     @objc private func applicationWillResignActive() {
@@ -546,6 +554,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         discardDraft()
         markClean()
         language = Languages.detect(url: url, contents: contents.text)
+        watchFile()
         documentUndoManager.removeAllActions()
         delegate?.editorPaneDidChangeState(self)
     }
@@ -555,6 +564,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     func fileDidMove(to url: URL) {
         self.url = url
         autosaveFailureReported = false
+        watchFile()
         delegate?.editorPaneDidChangeState(self)
     }
 
@@ -564,7 +574,6 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     func restore(draft: DraftStore.Draft) {
         setContents(draft.text)
         draftID = draft.id
-        draftMayExist = true
         draftCreatedAt = draft.createdAt
         savedContents = ""
         updateDirtyState()
@@ -628,6 +637,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         fileIdentity = TextFile.Identity(of: file)
         isExact = true
         OpenDocuments.shared.add(self)
+        watchFile()
         markClean()
         // The document lives somewhere real now, so the draft mirror is dead
         // weight — and would otherwise reappear as a duplicate untitled tab.
@@ -637,6 +647,69 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         }
         delegate?.editorPaneDidChangeState(self)
         return destination
+    }
+
+    // MARK: - Changes made elsewhere
+
+    /// Watches the file itself. Most programs save by putting a new file in the
+    /// old one's place, so the watch is set again after everything it reports.
+    private func watchFile() {
+        fileWatch?.cancel()
+        fileWatch = nil
+        guard let url, !isRetired else { return }
+        let descriptor = open(url.path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        let watch = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor, eventMask: [.write, .extend, .delete, .rename], queue: .main)
+        watch.setEventHandler { [weak self] in self?.scheduleDiskCheck() }
+        watch.setCancelHandler { close(descriptor) }
+        watch.resume()
+        fileWatch = watch
+    }
+
+    /// A moment later, to let whoever is writing finish.
+    private func scheduleDiskCheck(after delay: TimeInterval = 0.3) {
+        guard url != nil, !isRetired else { return }
+        pendingDiskCheck?.cancel()
+        let check = DispatchWorkItem { [weak self] in
+            // A question waits until the user is here and not answering another.
+            let isBusy = NSApplication.shared.modalWindow != nil
+            self?.checkDisk(canAsk: NSApplication.shared.isActive && !isBusy)
+            if isBusy { self?.scheduleDiskCheck(after: 1) }
+        }
+        pendingDiskCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: check)
+    }
+
+    /// Catches up with the file. With no edits here the new text is simply
+    /// shown; otherwise it is for the user to say which version to keep.
+    func checkDisk(canAsk: Bool = true) {
+        guard let url, !isRetired, !textView.hasMarkedText() else { return }
+        watchFile()
+        guard let data = try? Data(contentsOf: url) else { return }
+        let revision = SHA256.hash(data: data)
+        guard revision != diskRevision else { return }
+        if !isDirty || (try? TextFile.read(url))?.text == storage.string {
+            try? reload()
+        } else if canAsk, revision != reportedRevision {
+            reportedRevision = revision
+            delegate?.editorPaneDidFindConflict(self)
+        }
+    }
+
+    /// Reads the file again, keeping the user's place in it.
+    func reload() throws {
+        guard let url else { return }
+        let selection = textView.selectedRange()
+        let origin = scrollView.contentView.bounds.origin
+        let chosen = language
+        try loadDocument(from: url)
+        if language.id != chosen.id { language = chosen }
+        let location = min(selection.location, storage.length)
+        textView.setSelectedRange(NSRange(location: location,
+                                          length: min(selection.length, storage.length - location)))
+        textView.scroll(origin)
+        highlightVisible()
     }
 
     // MARK: - Dirty state
@@ -650,6 +723,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         isDirty = false
         lastFailure = nil
         autosaveFailureReported = false
+        reportedRevision = nil
     }
 
     private func updateDirtyState() {
@@ -711,6 +785,10 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
             autosaveFailureReported = false
         } catch {
             lastFailure = error
+            if error as? SaveProblem == .changedOnDisk {
+                if !quietly { scheduleDiskCheck() }
+                return
+            }
             // Once per failing document: a file on a volume that has gone away
             // would otherwise raise a sheet every couple of seconds.
             guard !autosaveFailureReported else { return }
@@ -732,6 +810,9 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         isRetired = true
         autosaveTimer?.invalidate()
         autosaveTimer = nil
+        pendingDiskCheck?.cancel()
+        fileWatch?.cancel()
+        fileWatch = nil
         OpenDocuments.shared.remove(self)
     }
 
@@ -754,8 +835,9 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         }
         guard draftNeedsWrite || draftMetadataNeedsWrite else { return }
 
-        draftMayExist = true
-        let wroteMetadata = try draftStore.write(DraftStore.Draft(id: draftID,
+        let name = draftID ?? draftStore.newName(for: Date(timeIntervalSince1970: draftCreatedAt))
+        draftID = name
+        let wroteMetadata = try draftStore.write(DraftStore.Draft(id: name,
                                                                   text: text,
                                                                   languageID: language.id,
                                                                   direction: directionMode.rawValue,
@@ -773,9 +855,8 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// Drops the mirror — the document is either saved somewhere real now, or
     /// the user has thrown it away.
     func discardDraft() {
-        if draftMayExist { draftStore.remove(id: draftID) }
-        draftID = UUID()
-        draftMayExist = false
+        if let draftID { draftStore.remove(id: draftID) }
+        draftID = nil
         draftNeedsWrite = false
         draftMetadataNeedsWrite = false
     }

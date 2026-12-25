@@ -49,7 +49,8 @@ make bench      # performance numbers
 
 Edt is Jot under a new name. Quit Jot, install Edt, and your settings and
 unsaved tabs are there. Then move `Jot.app` to the Trash. The two share their
-drafts, so only one can run at a time.
+settings, so only one can run at a time. Going back, Jot will not reopen tabs
+started in Edt; their text is in `~/Library/Application Support/Jot/Drafts`.
 
 ## License
 

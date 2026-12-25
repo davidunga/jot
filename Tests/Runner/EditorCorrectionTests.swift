@@ -250,13 +250,10 @@ func editorCorrectionTests() {
             expectFalse(color(at: "let b") == color(at: "let c"))
         }
 
-        test("an untitled tab is called by its opening line") {
-            expectEqual(pane().title, "Untitled")
-            expectEqual(pane(" \n\n").title, "Untitled")
-            expectEqual(pane("\n  shopping list \nmilk").title, "shopping list")
-            expectEqual(pane("\u{200F}שלום").title, "שלום", "without its invisible marks")
-            expectEqual(pane(String(repeating: "word ", count: 50)).title.count, 32, "cut and marked")
-            expectEqual(pane("a/b: c").suggestedFileName, "a-b- c")
+        test("an untitled document is just that, whatever is in it") {
+            let sample = pane("\n  shopping list \nmilk")
+            expectEqual(sample.title, "Untitled")
+            expectEqual(sample.toolTipText, "shopping list", "the tooltip tells them apart")
         }
     }
 
@@ -286,14 +283,35 @@ func editorCorrectionTests() {
             expectEqual(bar.overflowMenu().items.first { $0.state == .on }?.tag, 7)
         }
 
-        test("resizing keeps the selected tab in view, and drops the menu with the need") {
+        test("resizing keeps the selected tab in view, and the list button in place") {
             let bar = bar(12, width: 1_600)
-            expectTrue(bar.overflowFrame.isEmpty)
+            expectFalse(bar.overflowFrame.isEmpty, "the list is always there")
             bar.selectedIndex = 11
             bar.setFrameSize(NSSize(width: 480, height: TabBarView.preferredHeight))
             expectTrue(visibleTabs(bar).contains(11))
             bar.setFrameSize(NSSize(width: 1_600, height: TabBarView.preferredHeight))
             expectEqual(visibleTabs(bar).count, 12)
+        }
+
+        test("rows in the tab list go to a tab or close it") {
+            let workspace = WorkspaceViewController()
+            for words in ["a", "b", "c"] { type(workspace.newTab(nil), words) }
+            workspace.panes.forEach { $0.draftStore = DraftStore(directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("jot-rows-\(UUID().uuidString)")) }
+            workspace.panes.forEach { $0.draftStore.moveToTrash = { try FileManager.default.removeItem(at: $0) } }
+            let bar = workspace.view.subviews.compactMap { $0 as? TabBarView }.first!
+            func click(_ index: Int, close: Bool) {
+                let menu = bar.overflowMenu()
+                let row = menu.items[index].view as! TabMenuRow
+                row.click(at: close ? NSPoint(x: row.closeRect.midX, y: row.closeRect.midY) : NSPoint(x: 60, y: 12))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            }
+            click(0, close: false)
+            expectEqual(workspace.selectedIndex, 0)
+            expectEqual(workspace.panes.count, 3)
+            click(1, close: true)
+            expectEqual(workspace.panes.map(\.textView.string), ["a", "c"])
+            workspace.panes.forEach { $0.retire() }
         }
 
         test("VoiceOver gets every tab and both buttons") {

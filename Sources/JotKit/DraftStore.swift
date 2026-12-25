@@ -14,7 +14,9 @@ final class DraftStore {
     static var shared = DraftStore(directory: DraftStore.defaultDirectory)
 
     struct Draft {
-        var id: UUID
+        /// The name of its files, without an extension: when the document was
+        /// started. Those from before Edt 1.11 have a UUID instead.
+        var id: String
         var text: String
         var languageID: String
         var direction: Int
@@ -40,7 +42,7 @@ final class DraftStore {
     }
 
     /// Still under the app's former name: drafts left there by Jot are Edt's to
-    /// restore, and going back to Jot finds them too.
+    /// restore.
     static var defaultDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
@@ -48,14 +50,47 @@ final class DraftStore {
                    .appendingPathComponent("Drafts", isDirectory: true)
     }
 
-    // MARK: - Paths
+    // MARK: - Names
 
-    private func textURL(for id: UUID) -> URL {
-        directory.appendingPathComponent(id.uuidString).appendingPathExtension("txt")
+    /// Names given out but perhaps not written yet.
+    private var reservedNames: Set<String> = []
+
+    private static let nameFormat: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return format
+    }()
+
+    /// A date and time, as in `2026-12-25 14.03.22`, numbered if several
+    /// documents were started in the same second.
+    func newName(for date: Date) -> String {
+        let base = Self.nameFormat.string(from: date)
+        let retired = retiredIDs
+        var name = base
+        var suffix = 2
+        while reservedNames.contains(name) || retired.contains(name)
+                || fileManager.fileExists(atPath: textURL(for: name).path) {
+            name = "\(base) \(suffix)"
+            suffix += 1
+        }
+        reservedNames.insert(name)
+        return name
     }
 
-    private func metadataURL(for id: UUID) -> URL {
-        directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
+    private static func isDraftName(_ name: String) -> Bool {
+        UUID(uuidString: name) != nil || name.range(
+            of: #"^\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d( \d+)?$"#, options: .regularExpression) != nil
+    }
+
+    // MARK: - Paths
+
+    private func textURL(for id: String) -> URL {
+        directory.appendingPathComponent(id).appendingPathExtension("txt")
+    }
+
+    private func metadataURL(for id: String) -> URL {
+        directory.appendingPathComponent(id).appendingPathExtension("json")
     }
 
     // MARK: - Reading and writing
@@ -83,13 +118,13 @@ final class DraftStore {
 
     /// A draft that cannot be removed is remembered as retired, so that text the
     /// user has saved or thrown away does not come back on the next launch.
-    func remove(id: UUID) {
+    func remove(id: String) {
         try? fileManager.removeItem(at: metadataURL(for: id))
         var retired = retiredIDs
         if deleteText(of: id) {
-            guard retired.remove(id.uuidString) != nil else { return }
+            guard retired.remove(id) != nil else { return }
         } else {
-            retired.insert(id.uuidString)
+            retired.insert(id)
         }
         retiredIDs = retired
     }
@@ -101,7 +136,7 @@ final class DraftStore {
         }
     }
 
-    private func deleteText(of id: UUID) -> Bool {
+    private func deleteText(of id: String) -> Bool {
         do {
             try fileManager.removeItem(at: textURL(for: id))
             return true
@@ -115,7 +150,7 @@ final class DraftStore {
     /// Puts a discarded document in the Trash as a plain `.txt` named after its
     /// opening line — a UUID would be no help to someone looking for it there.
     /// Throws, with any stored draft left alone, if it could not be moved.
-    func trash(text: String, id: UUID?) throws {
+    func trash(text: String, id: String?) throws {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let name = DraftStore.fileName(for: text)
         var url = directory.appendingPathComponent("\(name).txt")
@@ -151,12 +186,12 @@ final class DraftStore {
                                                             includingPropertiesForKeys: nil)) ?? []
         // Another go at whatever could not be removed before.
         let retired = retiredIDs
-        retired.compactMap(UUID.init(uuidString:)).forEach(remove)
+        retired.forEach(remove)
 
         var drafts: [Draft] = []
         for url in entries where url.pathExtension == "txt" {
-            guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
-                  !retired.contains(id.uuidString),
+            let id = url.deletingPathExtension().lastPathComponent
+            guard Self.isDraftName(id), !retired.contains(id),
                   let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             // An empty draft holds nothing worth restoring; sweep up the
             // leftovers rather than reopening a blank tab for each one.
@@ -173,7 +208,7 @@ final class DraftStore {
                                 createdAt: metadata["createdAt"] as? TimeInterval ?? 0))
         }
         return drafts.sorted {
-            ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
+            ($0.createdAt, $0.id) < ($1.createdAt, $1.id)
         }
     }
 }
