@@ -120,13 +120,10 @@ private func draftSafetyTests() {
             workspace.open(url: target)
             replaceAll(workspace.currentPane!, "C")
             try? Data("B".utf8).write(to: target)
-            for answer in [Prompt.Choice.overwrite, .reload] {
-                script.answers = [answer]
-                workspace.save(pane: workspace.currentPane!, forcingPanel: false)
-            }
-            expectEqual(script.asked.count, 6)
+            workspace.save(pane: workspace.currentPane!, forcingPanel: false)
+            expectEqual(script.asked.count, 3)
             for prompt in script.asked {
-                expectFalse(prompt.buttons[0].choice.isDestructive, prompt.title)
+                expectTrue(prompt.defaultChoice.map { !$0.isDestructive } ?? false, prompt.title)
                 expectTrue(prompt.buttons.contains { $0.choice == .cancel }, prompt.title)
             }
         }
@@ -367,14 +364,14 @@ private func conflictTests() {
                 pane.checkDisk()
                 expectEqual(script.asked.map(\.title), ["“note.txt” has changed on disk."])
                 expectEqual([text(target), pane.textView.string], ["B", "C"])
-                script.answers = [.reload, .reload]
+                script.answers = [.reload]
                 try? Data("D".utf8).write(to: target)
                 pane.checkDisk()
                 expectEqual(pane.textView.string, "D", "a further change asks again")
             }
         }
 
-        test("replacing and reloading each need a second yes") {
+        test("a file changed elsewhere offers Reload, Save and Save As, once each") {
             let target = file("A")
             let script = Script()
             let workspace = script.workspace(store(folder("drafts")))
@@ -383,21 +380,29 @@ private func conflictTests() {
             replaceAll(pane, "C")
             try? Data("B".utf8).write(to: target)
 
-            for choice in [Prompt.Choice.overwrite, .reload] {
-                script.answers = [choice, .cancel]
-                expectFalse(workspace.save(pane: pane, forcingPanel: false))
-                expectEqual([text(target), pane.textView.string], ["B", "C"])
-            }
-            script.answers = [.overwrite, .overwrite]
+            expectFalse(workspace.save(pane: pane, forcingPanel: false))
+            expectEqual([text(target), pane.textView.string], ["B", "C"], "Cancel leaves both")
+            expectEqual(script.asked[0].buttons.map(\.choice), [.reload, .overwrite, .saveCopy, .cancel])
+            expectEqual(script.asked[0].defaultChoice, .saveCopy)
+            script.answers = [.overwrite]
             expectTrue(workspace.save(pane: pane, forcingPanel: false))
             expectEqual(text(target), "C")
 
             replaceAll(pane, "E")
             try? Data("D".utf8).write(to: target)
-            script.answers = [.reload, .reload]
+            script.answers = [.reload]
             expectTrue(workspace.save(pane: pane, forcingPanel: false))
             expectEqual([text(target), pane.textView.string], ["D", "D"])
             expectFalse(pane.isDirty)
+
+            replaceAll(pane, "G")
+            try? Data("F".utf8).write(to: target)
+            let copy = folder("copy").appendingPathComponent("copy.txt")
+            script.answers = [.saveCopy]
+            script.destinations = [copy]
+            expectTrue(workspace.save(pane: pane, forcingPanel: false))
+            expectEqual([text(target), text(copy), pane.title], ["F", "G", "copy.txt"])
+            expectEqual(script.asked.count, 4)
         }
 
         test("a missing file is not quietly created again") {
@@ -1305,11 +1310,11 @@ private func secondReviewTests() {
                 let pane = workspace.currentPane!
                 replaceAll(pane, "local")
                 put("second", a)
-                let asked = answer(workspace, [(.overwrite, {}), (.overwrite, { put("third", a) })])
+                let asked = answer(workspace, [(.overwrite, { put("third", a) })])
                 expectFalse(workspace.save(pane: pane, forcingPanel: false))
-                expectEqual([asked(), pane.isDirty ? 1 : 0], [3, 1])
+                expectEqual([asked(), pane.isDirty ? 1 : 0], [2, 1])
                 expectEqual(text(a), "third")
-                _ = answer(workspace, [(.overwrite, {}), (.overwrite, {})])
+                _ = answer(workspace, [(.overwrite, {})])
                 expectTrue(workspace.save(pane: pane, forcingPanel: false))
                 expectEqual(text(a), "local")
             }

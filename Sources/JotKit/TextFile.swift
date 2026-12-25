@@ -293,7 +293,7 @@ enum SaveProblem: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .changedOnDisk:
-            return "The file was changed outside this tab. Neither version has been overwritten."
+            return "Another program changed this file while you had unsaved edits here."
         case .missing:
             return "The file is no longer there."
         case .notEncodable:

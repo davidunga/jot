@@ -494,15 +494,9 @@ final class WorkspaceViewController: NSViewController,
                 case .throughLink:
                     consent.throughLink = true
                 case .overwrite:
-                    guard confirm("Replace the version on disk?",
-                                  "The changes made outside this tab will be lost.",
-                                  .overwrite, "Replace"),
-                          case .changedOnDisk(let shown) = problem else { return false }
+                    guard case .changedOnDisk(let shown) = problem else { return false }
                     consent.replacing = shown
                 case .reload:
-                    guard confirm("Discard your edits and reload?",
-                                  "The text in this tab will be replaced by the version on disk.",
-                                  .reload, "Reload") else { return false }
                     return reload(pane)
                 default:
                     return false
@@ -512,12 +506,6 @@ final class WorkspaceViewController: NSViewController,
                 return false
             }
         }
-    }
-
-    private func confirm(_ title: String, _ detail: String,
-                         _ choice: Prompt.Choice, _ button: String) -> Bool {
-        dialogs.ask(Prompt(title: title, detail: detail,
-                           buttons: [(.cancel, "Cancel"), (choice, button)]), view.window) == choice
     }
 
     private func reload(_ pane: EditorPane) -> Bool {
@@ -532,15 +520,16 @@ final class WorkspaceViewController: NSViewController,
 
     private func prompt(for problem: SaveProblem, saving pane: EditorPane) -> Prompt {
         let detail = problem.localizedDescription
-        let copy = (choice: Prompt.Choice.saveCopy, title: "Save a Copy…")
+        let copy = (choice: Prompt.Choice.saveCopy, title: "Save As…")
         let cancel = (choice: Prompt.Choice.cancel, title: "Cancel")
         switch problem {
         case .changedOnDisk:
             return Prompt(title: "“\(pane.title)” has changed on disk.", detail: detail,
-                          buttons: [copy, cancel, (.reload, "Reload…"), (.overwrite, "Replace…")])
+                          buttons: [(.reload, "Reload (accept external changes)"),
+                                    (.overwrite, "Save (overwrite external changes)"), copy, cancel])
         case .notEncodable:
             return Prompt(title: "“\(pane.title)” cannot be saved in its current encoding.",
-                          detail: detail + " A copy will be saved as UTF-8.",
+                          detail: detail + " Save As will use UTF-8.",
                           buttons: [copy, cancel, (.convert, "Convert to UTF-8")])
         case .inexact:
             return Prompt(title: "Convert “\(pane.title)”?", detail: detail,

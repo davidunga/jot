@@ -15,16 +15,16 @@ struct Prompt {
 
     var title: String
     var detail: String
-    /// The first is the default, answered by Return, so it is always one that
-    /// loses nothing.
     var buttons: [(choice: Choice, title: String)]
+    /// The one answered by Return: the first that loses nothing.
+    var defaultChoice: Choice? { buttons.first { !$0.choice.isDestructive }?.choice }
 }
 
 /// Everything the workspace asks the user while saving and closing. Injectable
 /// so that tests can answer in their place.
 struct Dialogs {
 
-    var ask: (Prompt, NSWindow?) -> Prompt.Choice = { prompt, window in
+    static func alert(for prompt: Prompt) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = prompt.title
         alert.informativeText = prompt.detail
@@ -32,9 +32,13 @@ struct Dialogs {
         for (choice, title) in prompt.buttons {
             let button = alert.addButton(withTitle: title)
             button.hasDestructiveAction = choice.isDestructive
-            if choice == .cancel { button.keyEquivalent = "\u{1b}" }
+            button.keyEquivalent = choice == prompt.defaultChoice ? "\r" : choice == .cancel ? "\u{1b}" : ""
         }
+        return alert
+    }
 
+    var ask: (Prompt, NSWindow?) -> Prompt.Choice = { prompt, window in
+        let alert = Self.alert(for: prompt)
         let response: NSApplication.ModalResponse
         if let window, window.isVisible, window.attachedSheet == nil {
             // A sheet shows which window is being asked about; running it
