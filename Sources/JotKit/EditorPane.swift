@@ -301,6 +301,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         // Turning autosave on should not wait for the next keystroke to take
         // effect on a document that is already dirty.
         if isDirty { scheduleAutosave() }
+        if isDirty, Settings.shared.acceptsExternalChanges { scheduleDiskCheck() }
     }
 
     @objc private func applicationDidBecomeActive() {
@@ -881,7 +882,8 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     }
 
     /// Catches up with the file. With no edits here the new text is simply
-    /// shown; otherwise it is for the user to say which version to keep.
+    /// shown; otherwise it is for the user to say which version to keep, unless
+    /// they have said so once and for all.
     func checkDisk(canAsk: Bool = true) {
         guard let url, !isRetired else { return }
         guard !textView.hasMarkedText() else { return scheduleDiskCheck(after: 1) }
@@ -920,7 +922,8 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
 
         // By the code unit: Swift takes an accented letter and its decomposed
         // form for equal, and here they are different text.
-        if !isDirty || incoming.text.utf8.elementsEqual(storage.string.native.utf8) {
+        if !isDirty || Settings.shared.acceptsExternalChanges
+            || incoming.text.utf8.elementsEqual(storage.string.native.utf8) {
             replaceContents(with: incoming, from: url)
         } else if canAsk, incoming.revision != reportedRevision {
             reportedRevision = incoming.revision
@@ -1022,6 +1025,9 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         } catch {
             lastFailure = error
             switch error {
+            case SaveProblem.changedOnDisk where Settings.shared.acceptsExternalChanges:
+                checkDisk(canAsk: false)
+                return
             case SaveProblem.changedOnDisk, SaveProblem.missing:
                 if !quietly { scheduleDiskCheck() }
                 return

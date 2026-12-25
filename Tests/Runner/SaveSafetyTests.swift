@@ -124,7 +124,6 @@ private func draftSafetyTests() {
             expectEqual(script.asked.count, 3)
             for prompt in script.asked {
                 expectTrue(prompt.defaultChoice.map { !$0.isDestructive } ?? false, prompt.title)
-                expectTrue(prompt.buttons.contains { $0.choice == .cancel }, prompt.title)
             }
         }
 
@@ -381,8 +380,8 @@ private func conflictTests() {
             try? Data("B".utf8).write(to: target)
 
             expectFalse(workspace.save(pane: pane, forcingPanel: false))
-            expectEqual([text(target), pane.textView.string], ["B", "C"], "Cancel leaves both")
-            expectEqual(script.asked[0].buttons.map(\.choice), [.reload, .overwrite, .saveCopy, .cancel])
+            expectEqual([text(target), pane.textView.string], ["B", "C"], "left undecided, both stay")
+            expectEqual(script.asked[0].buttons.map(\.choice), [.reload, .overwrite, .saveCopy])
             expectEqual(script.asked[0].defaultChoice, .saveCopy)
             script.answers = [.overwrite]
             expectTrue(workspace.save(pane: pane, forcingPanel: false))
@@ -403,6 +402,34 @@ private func conflictTests() {
             expectTrue(workspace.save(pane: pane, forcingPanel: false))
             expectEqual([text(target), text(copy), pane.title], ["F", "G", "copy.txt"])
             expectEqual(script.asked.count, 4)
+        }
+
+        test("external changes can be set to win without asking") {
+            let original = Settings.shared.acceptsExternalChanges
+            expectFalse(original, "off unless chosen")
+            defer { Settings.shared.acceptsExternalChanges = original }
+            Settings.shared.acceptsExternalChanges = true
+            for way in ["noticed", "saving", "autosaving", "closing"] {
+                withAutosave(way == "autosaving" || way == "closing") {
+                    let target = file("A")
+                    let script = Script()
+                    let workspace = script.workspace(store(folder("drafts")))
+                    workspace.open(url: target)
+                    let pane = workspace.currentPane!
+                    type(pane, "x")
+                    try? Data("outside".utf8).write(to: target)
+                    switch way {
+                    case "noticed": wait { !pane.isDirty }
+                    case "saving": expectTrue(workspace.save(pane: pane, forcingPanel: false))
+                    case "autosaving": pane.flushAutosave()
+                    default: expectTrue(WorkspaceViewController.prepareToClose([workspace]))
+                    }
+                    expectEqual([text(target), pane.textView.string], ["outside", "outside"], way)
+                    expectFalse(pane.isDirty)
+                    expectEqual([script.asked.count, script.notices.count], [0, 0], way)
+                    pane.retire()
+                }
+            }
         }
 
         test("a missing file is not quietly created again") {

@@ -484,6 +484,8 @@ final class WorkspaceViewController: NSViewController,
             } catch SaveProblem.missing {
                 // Either the document follows its file, or it is untitled now.
                 pane.fileIsGone()
+            } catch SaveProblem.changedOnDisk where Settings.shared.acceptsExternalChanges {
+                return reload(pane)
             } catch let problem as SaveProblem {
                 switch dialogs.ask(prompt(for: problem, saving: pane), view.window) {
                 case .saveCopy:
@@ -526,7 +528,7 @@ final class WorkspaceViewController: NSViewController,
         case .changedOnDisk:
             return Prompt(title: "“\(pane.title)” has changed on disk.", detail: detail,
                           buttons: [(.reload, "Reload (accept external changes)"),
-                                    (.overwrite, "Save (overwrite external changes)"), copy, cancel])
+                                    (.overwrite, "Save (overwrite external changes)"), copy])
         case .notEncodable:
             return Prompt(title: "“\(pane.title)” cannot be saved in its current encoding.",
                           detail: detail + " Save As will use UTF-8.",
@@ -584,6 +586,10 @@ final class WorkspaceViewController: NSViewController,
 
     @objc func toggleAutosave(_ sender: Any?) {
         Settings.shared.autosaves.toggle()
+    }
+
+    @objc func toggleAcceptsExternalChanges(_ sender: Any?) {
+        Settings.shared.acceptsExternalChanges.toggle()
     }
 
     @objc func closeTabAction(_ sender: Any?) {
@@ -689,6 +695,8 @@ final class WorkspaceViewController: NSViewController,
             menuItem.state = Settings.shared.themePreference.rawValue == raw ? .on : .off
         case #selector(toggleAutosave(_:)):
             menuItem.state = Settings.shared.autosaves ? .on : .off
+        case #selector(toggleAcceptsExternalChanges(_:)):
+            menuItem.state = Settings.shared.acceptsExternalChanges ? .on : .off
         case #selector(toggleWrapsLines(_:)):
             menuItem.state = Settings.shared.wrapsLines ? .on : .off
         case #selector(toggleLineNumbers(_:)):

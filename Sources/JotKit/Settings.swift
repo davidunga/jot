@@ -49,6 +49,13 @@ final class Settings {
         set { defaults.set(newValue, forKey: "autosaves"); changed() }
     }
 
+    /// Whether a change made to a file by another program wins over unsaved
+    /// edits here without asking.
+    var acceptsExternalChanges: Bool {
+        get { defaults.bool(forKey: "acceptsExternalChanges") }
+        set { defaults.set(newValue, forKey: "acceptsExternalChanges"); changed() }
+    }
+
     var fontSize: CGFloat {
         get { CGFloat(defaults.double(forKey: "fontSize")) }
         set { defaults.set(Double(min(max(newValue, 8), 48)), forKey: "fontSize"); changed() }
