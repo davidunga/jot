@@ -1,22 +1,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/header-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/header-light.svg">
-  <img alt="Edt — Text editor for macOS, by unga" src="docs/header-light.svg">
+  <img alt="Edt — A no-nonsense text editor for macOS, by unga" src="docs/header-light.svg">
 </picture>
 
-<h3 align="center">
-A no-nonsense text|code editor for macOS.
-</h3>
+**No:** plugins, AI  
+**Yes:** seamless RTL support
 
-Edt is a native macOS text editor for plain text, code and Markdown, with
-per-paragraph writing direction.
-
-<p align="left">
-  - No plugins<br>
-  - No AI integration<br>
-  - Supports RTL languages
-</p>
-<br>
 <p align="center">
   <img src="docs/screenshot-both.png" width="872" alt="Edt in dark, showing Swift code, and in light, showing Markdown with English, right-to-left Hebrew and Arabic, and Python">
 </p>
