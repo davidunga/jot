@@ -80,7 +80,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
     /// Marks a paragraph whose direction was set by hand. It is kept on the
     /// text so that it moves with it, and lasts as long as the tab: plain text
     /// has nowhere to save it.
-    private static let paragraphDirectionKey = NSAttributedString.Key("JotParagraphDirection")
+    private static let paragraphDirectionKey = NSAttributedString.Key("EdtParagraphDirection")
     private var hasParagraphDirections = false
 
     /// The text as it exists wherever the document is stored — the file on disk
@@ -210,7 +210,7 @@ final class EditorPane: NSView, NSTextViewDelegate, NSTextStorageDelegate {
         center.addObserver(self, selector: #selector(viewportChanged),
                            name: NSView.frameDidChangeNotification, object: textView)
         center.addObserver(self, selector: #selector(settingsChanged),
-                           name: .jotSettingsChanged, object: nil)
+                           name: .edtSettingsChanged, object: nil)
         // Switching away from Edt is as good a moment to write as a pause in
         // typing, and a more likely one to precede the app going away.
         center.addObserver(self, selector: #selector(applicationDidBecomeActive),

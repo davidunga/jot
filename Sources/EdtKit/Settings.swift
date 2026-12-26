@@ -1,7 +1,7 @@
 import AppKit
 
 extension Notification.Name {
-    static let jotSettingsChanged = Notification.Name("JotSettingsChanged")
+    static let edtSettingsChanged = Notification.Name("EdtSettingsChanged")
 }
 
 enum ThemePreference: String, CaseIterable {
@@ -108,7 +108,7 @@ final class Settings {
     }
 
     private func changed() {
-        NotificationCenter.default.post(name: .jotSettingsChanged, object: self)
+        NotificationCenter.default.post(name: .edtSettingsChanged, object: self)
     }
 }
 

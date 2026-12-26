@@ -142,7 +142,7 @@ final class WorkspaceViewController: NSViewController,
         ])
 
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged),
-                                               name: .jotSettingsChanged, object: nil)
+                                               name: .edtSettingsChanged, object: nil)
         refreshStatusBarVisibility()
         refreshTheme()
     }

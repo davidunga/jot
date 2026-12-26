@@ -6,19 +6,19 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .target(
-            name: "JotKit",
-            path: "Sources/JotKit"
+            name: "EdtKit",
+            path: "Sources/EdtKit"
         ),
         .executableTarget(
             name: "Edt",
-            dependencies: ["JotKit"],
+            dependencies: ["EdtKit"],
             path: "Sources/Edt"
         ),
         // Headless renderer used to eyeball the UI without a display session.
         .executableTarget(
-            name: "JotShot",
-            dependencies: ["JotKit"],
-            path: "Sources/JotShot"
+            name: "EdtShot",
+            dependencies: ["EdtKit"],
+            path: "Sources/EdtShot"
         )
     ],
     swiftLanguageModes: [.v5]

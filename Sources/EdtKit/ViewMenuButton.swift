@@ -107,7 +107,7 @@ final class ViewMenuRow: NSView {
             control.widthAnchor.constraint(equalToConstant: 96)
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(refresh),
-                                               name: .jotSettingsChanged, object: nil)
+                                               name: .edtSettingsChanged, object: nil)
         refresh()
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 
 DraftStore.shared = DraftStore(directory: FileManager.default.temporaryDirectory
-    .appendingPathComponent("jot-tests-shared-\(UUID().uuidString)"))
+    .appendingPathComponent("edt-tests-shared-\(UUID().uuidString)"))
 
 let wantsBenchmark = CommandLine.arguments.contains("--bench")
 let benchmarkOnly = CommandLine.arguments.contains("--bench-only")

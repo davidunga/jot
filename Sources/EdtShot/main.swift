@@ -1,14 +1,14 @@
 import AppKit
-import JotKit
+import EdtKit
 
-// Usage: JotShot <out.png> [--dark|--light] [--wrap] [--no-numbers] [--no-status]
+// Usage: EdtShot <out.png> [--dark|--light] [--wrap] [--no-numbers] [--no-status]
 //                         [--window] [--select N] [--size WxH] <files...>
 // --window captures the real window, with its title bar and shadow, and so
 // needs a display.
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 guard !arguments.isEmpty else {
-    FileHandle.standardError.write(Data("usage: JotShot <out.png> [options] <files...>\n".utf8))
+    FileHandle.standardError.write(Data("usage: EdtShot <out.png> [options] <files...>\n".utf8))
     exit(2)
 }
 

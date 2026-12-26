@@ -41,8 +41,8 @@ final class DraftStore {
         self.defaults = defaults
     }
 
-    /// Still under the app's former name: drafts left there by Jot are Edt's to
-    /// restore.
+    /// The folder keeps the name it has always had, like the bundle identifier:
+    /// renaming either would leave existing drafts and settings behind.
     static var defaultDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)

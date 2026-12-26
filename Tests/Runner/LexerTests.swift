@@ -114,14 +114,14 @@ func lexerTests() {
         }
 
         test("json keys read as properties") {
-            let tokens = tokenizeAll(#"{"name": "jot", "count": 3}"#, json)
+            let tokens = tokenizeAll(#"{"name": "edt", "count": 3}"#, json)
             expectEqual(kindOf(tokens, #""name""#), .property)
-            expectEqual(kindOf(tokens, #""jot""#), .string)
+            expectEqual(kindOf(tokens, #""edt""#), .string)
             expectEqual(kindOf(tokens, "3"), .number)
         }
 
         test("yaml keys read as properties") {
-            let tokens = tokenizeAll("name: jot\nreplicas: 3", yaml)
+            let tokens = tokenizeAll("name: edt\nreplicas: 3", yaml)
             expectEqual(kindOf(tokens, "name"), .property)
             expectEqual(kindOf(tokens, "3"), .number)
         }

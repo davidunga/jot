@@ -13,7 +13,7 @@
 
 ## Install
 
-**[Download the latest release](https://github.com/davidunga/jot/releases/latest)** — unzip and drag to `/Applications`.
+**[Download the latest release](../../releases/latest)** — unzip and drag to `/Applications`.
 
 Or build from source:
 
@@ -32,13 +32,6 @@ make install    # copy to /Applications
 make test
 make bench      # performance numbers
 ```
-
-### Coming from Jot
-
-Edt is Jot under a new name. Quit Jot, install Edt, and your settings and
-unsaved tabs are there. Then move `Jot.app` to the Trash. The two share their
-settings, so only one can run at a time. Going back, Jot will not reopen tabs
-started in Edt; their text is in `~/Library/Application Support/Jot/Drafts`.
 
 ## License
 

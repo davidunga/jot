@@ -2,8 +2,6 @@
 .build/
 Edt.app/
 Edt.app.zip
-Jot.app/
-Jot.app.zip
 
 # Xcode / SwiftPM
 *.xcodeproj/

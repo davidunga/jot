@@ -3,7 +3,7 @@ import AppKit
 private let files = FileManager.default
 
 private func folder(_ name: String) -> URL {
-    let url = files.temporaryDirectory.appendingPathComponent("jot-safety-\(name)-\(UUID().uuidString)")
+    let url = files.temporaryDirectory.appendingPathComponent("edt-safety-\(name)-\(UUID().uuidString)")
     try? files.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }
@@ -23,7 +23,7 @@ private func text(_ url: URL) -> String? { bytes(url).map { String(decoding: $0,
 
 private func store(_ directory: URL) -> DraftStore {
     let store = DraftStore(directory: directory,
-                           defaults: UserDefaults(suiteName: "jot-tests-\(UUID().uuidString)")!)
+                           defaults: UserDefaults(suiteName: "edt-tests-\(UUID().uuidString)")!)
     store.moveToTrash = { try files.removeItem(at: $0) }
     return store
 }

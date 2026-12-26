@@ -212,7 +212,7 @@ private func benchmarkEditing() {
     ]
     for (name, source) in documents {
         let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("jot-bench-\(UUID().uuidString).swift")
+            .appendingPathComponent("edt-bench-\(UUID().uuidString).swift")
         defer { try? FileManager.default.removeItem(at: file) }
         try? source.write(to: file, atomically: true, encoding: .utf8)
 
@@ -265,7 +265,7 @@ private func benchmarkFiles() {
         ("endings.txt", "A line that ends one way.\r\nA line that ends another.\n", [1, 10, 50]),
         ("minified.js", "function a(b){return b+1};var c=a(2);", [1])
     ]
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("jot-bench-\(UUID().uuidString)")
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("edt-bench-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     for (name, unit, sizes) in kinds {

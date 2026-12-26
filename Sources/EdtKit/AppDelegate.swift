@@ -53,8 +53,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         urls.forEach { workspace.open(url: $0) }
     }
 
-    /// Two copies running at once — most likely this one and a Jot not yet quit
-    /// — would restore the same drafts and then write over each other's.
+    /// Two copies running at once would restore the same drafts and then write
+    /// over each other's.
     private func quitIfAlreadyRunning() {
         guard let identifier = Bundle.main.bundleIdentifier else { return }
         func other() -> NSRunningApplication? {

@@ -1,5 +1,5 @@
 import AppKit
-import JotKit
+import EdtKit
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

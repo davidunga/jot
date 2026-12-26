@@ -41,4 +41,4 @@ if [[ "${2:-}" == --release ]]; then
   /usr/bin/xcrun stapler validate "$bundle"
   /usr/sbin/spctl --assess --type execute --verbose=4 "$bundle"
 fi
-echo 'Bundle checks passed. Complete the manual checks in ACCEPTANCE.md.'
+echo 'Bundle checks passed.'

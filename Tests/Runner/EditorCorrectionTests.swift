@@ -3,7 +3,7 @@ import AppKit
 private func pane(_ text: String = "") -> EditorPane {
     let pane = EditorPane(theme: .light)
     pane.draftStore = DraftStore(directory: FileManager.default.temporaryDirectory
-        .appendingPathComponent("jot-editor-\(UUID().uuidString)"))
+        .appendingPathComponent("edt-editor-\(UUID().uuidString)"))
     pane.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
     pane.layoutSubtreeIfNeeded()
     pane.setContents(text)
@@ -314,7 +314,7 @@ func editorCorrectionTests() {
             type(a, "first")
             a.textView.breakUndoCoalescing()
 
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("jot-undo-\(UUID()).txt")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("edt-undo-\(UUID()).txt")
             try? "second".write(to: file, atomically: true, encoding: .utf8)
             workspace.open(url: file)
             let b = workspace.currentPane!
@@ -411,7 +411,7 @@ func editorCorrectionTests() {
             let workspace = WorkspaceViewController()
             for words in ["a", "b", "c"] { type(workspace.newTab(nil), words) }
             workspace.panes.forEach { $0.draftStore = DraftStore(directory: FileManager.default.temporaryDirectory
-                .appendingPathComponent("jot-rows-\(UUID().uuidString)")) }
+                .appendingPathComponent("edt-rows-\(UUID().uuidString)")) }
             workspace.panes.forEach { $0.draftStore.moveToTrash = { try FileManager.default.removeItem(at: $0) } }
             let bar = workspace.view.subviews.compactMap { $0 as? TabBarView }.first!
             // One menu throughout: it stays open and follows along.

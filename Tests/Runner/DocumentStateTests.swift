@@ -2,7 +2,7 @@ import AppKit
 
 private func scratchDirectory(_ name: String) -> URL {
     let url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        .appendingPathComponent("jot-tests-\(name)-\(UUID().uuidString)", isDirectory: true)
+        .appendingPathComponent("edt-tests-\(name)-\(UUID().uuidString)", isDirectory: true)
     try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
 }
