@@ -1,3 +1,3 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#112B52"/><stop offset="1" stop-color="#07182F"/></linearGradient></defs>
   <path d="M 322,96 H 702 C 850,96 928,174 928,322 V 702 C 928,850 850,928 702,928 H 322 C 174,928 96,850 96,702 V 322 C 96,174 174,96 322,96 Z" fill="url(#tile)" stroke="#18365B" stroke-width="2"/>
-  <rect x="239" y="336" width="546" height="64" rx="32" fill="#FFF3E1"/><rect x="239" y="480" width="546" height="64" rx="32" fill="#FFF3E1"/><rect x="239" y="624" width="306" height="64" rx="32" fill="#FFF3E1"/><rect x="593" y="668" width="192" height="48" rx="24" fill="#FF4844"/></svg>
+  <rect x="239" y="336" width="516" height="64" rx="32" fill="#85919F"/><rect x="299" y="480" width="492" height="64" rx="32" fill="#FF4844"/><rect x="239" y="624" width="383" height="64" rx="32" fill="#85919F"/></svg>

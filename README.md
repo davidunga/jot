@@ -1,10 +1,8 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
-    <img src="docs/icon.png" width="96" alt="Edt icon">
-  </picture><br>
-  Edt<br>
-</h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/header-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/header-light.svg">
+  <img alt="Edt — Text editor for macOS, by unga" src="docs/header-light.svg">
+</picture>
 
 <h3 align="center">
 A no-nonsense text|code editor for macOS.
