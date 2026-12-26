@@ -40,20 +40,16 @@ test: $(TESTBIN)
 bench: $(TESTBIN)
 	@$(TESTBIN) --bench-only
 
-# Renders the UI to a PNG without a display session — useful over SSH, and the
-# only way to eyeball the editor when screen recording is not permitted. These
-# are the README's screenshots; docs/screenshot-both.png is the two of them
-# side by side, rebuilt with:
-#   python3 -c "from PIL import Image; \
-#     d=Image.open('docs/screenshot-dark.png'); l=Image.open('docs/screenshot-light.png'); \
-#     f=lambda i:i.resize((880,round(i.height*880/i.width))); d,l=f(d),f(l); \
-#     o=Image.new('RGBA',(880*2+24,d.height),(0,0,0,0)); o.paste(d,(0,0)); o.paste(l,(904,0)); \
-#     o.save('docs/screenshot-both.png')"
+# The README's screenshots: the two windows, and one laid over the other (which
+# needs Python with Pillow). Without --window, JotShot draws the content alone
+# and needs no display session, which is useful over SSH.
 shot:
 	swift build -c release
-	.build/release/JotShot docs/screenshot-dark.png  --dark  --size 640x420 Samples/demo.swift Samples/sandwich.md
-	.build/release/JotShot docs/screenshot-light.png --light --wrap --select 1 --size 640x420 Samples/demo.swift Samples/sandwich.md
-	@echo "Wrote docs/screenshot-{dark,light}.png"
+	.build/release/JotShot docs/screenshot-dark.png --window --dark --size 560x470 \
+		Samples/demo.swift Samples/sandwich.md
+	.build/release/JotShot docs/screenshot-light.png --window --light --wrap --no-numbers --no-status \
+		--select 1 --size 520x420 Samples/demo.swift Samples/sandwich.md
+	python3 scripts/screenshot-both.py docs/screenshot-dark.png docs/screenshot-light.png docs/screenshot-both.png
 
 # Replaces an earlier Edt, but never some other program of the same name. An
 # installed Jot.app is left for its owner to remove.
