@@ -18,7 +18,7 @@ per-paragraph writing direction.
 </p>
 <br>
 <p align="center">
-  <img src="docs/screenshot-both.png" alt="Edt in dark and light, showing Swift code and right-to-left Hebrew">
+  <img src="docs/screenshot-both.png" alt="Edt in dark and light, showing one Markdown file with English, right-to-left Hebrew and Arabic, and Python code">
 </p>
 
 ## Install

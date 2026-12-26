@@ -9,6 +9,7 @@ public enum Screenshot {
         public var size: NSSize
         public var selectedTab: Int
         public var theme: ThemeChoice
+        public var wrapsLines: Bool
         public var settle: TimeInterval
 
         public enum ThemeChoice: String {
@@ -19,11 +20,13 @@ public enum Screenshot {
                     size: NSSize = NSSize(width: 1100, height: 720),
                     selectedTab: Int = 0,
                     theme: ThemeChoice = .dark,
+                    wrapsLines: Bool = false,
                     settle: TimeInterval = 0.6) {
             self.files = files
             self.size = size
             self.selectedTab = selectedTab
             self.theme = theme
+            self.wrapsLines = wrapsLines
             self.settle = settle
         }
     }
@@ -40,6 +43,7 @@ public enum Screenshot {
         case .light: Settings.shared.themePreference = .light
         case .system: Settings.shared.themePreference = .system
         }
+        Settings.shared.wrapsLines = options.wrapsLines
 
         let controller = MainWindowController()
         guard let window = controller.window else { throw RenderError.couldNotCreateBitmap }

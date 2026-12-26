@@ -51,8 +51,8 @@ bench: $(TESTBIN)
 #     o.save('docs/screenshot-both.png')"
 shot:
 	swift build -c release
-	.build/release/JotShot docs/screenshot-dark.png  --dark  --size 900x620 Samples/demo.swift Samples/hebrew.md
-	.build/release/JotShot docs/screenshot-light.png --light --select 1 --size 900x620 Samples/demo.swift Samples/hebrew.md
+	.build/release/JotShot docs/screenshot-dark.png  --dark  --wrap --size 640x420 Samples/sandwich.md
+	.build/release/JotShot docs/screenshot-light.png --light --wrap --size 640x420 Samples/sandwich.md
 	@echo "Wrote docs/screenshot-{dark,light}.png"
 
 # Replaces an earlier Edt, but never some other program of the same name. An
