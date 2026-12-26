@@ -94,6 +94,7 @@ private func benchmarkInjection() {
 }
 
 func runBenchmark() {
+    setvbuf(stdout, nil, _IOLBF, 0)
     let language = Languages.named("swift")!
     let lineTarget = 60_000
     let source = syntheticSource(lines: lineTarget)
@@ -188,4 +189,140 @@ func runBenchmark() {
     print(String(format: "  cold jump to end of file:            %7.2f ms", coldMS))
 
     benchmarkInjection()
+    benchmarkEditing()
+    benchmarkFiles()
+}
+
+/// What a large document costs while it is being worked on: opening it, typing
+/// in the middle of it, and saving it.
+private func benchmarkEditing() {
+    print("\nBenchmark — editing large documents")
+    let mixed = "let value = compute(1)  // note\n// שלום עולם, a comment\n"
+    func repeated(_ text: String, units: Int) -> String {
+        String(repeating: text, count: units / (text as NSString).length)
+    }
+    let documents = [
+        ("mixed scripts, 1.9M units", repeated(mixed, units: 1_900_000)),
+        ("mixed scripts, 2.1M units", repeated(mixed, units: 2_100_000)),
+        ("mixed scripts, 8M units", repeated(mixed, units: 8_000_000)),
+        ("one 200K-unit line", repeated("lorem ipsum dolor sit ", units: 200_000)),
+        // TextKit's cost here grows with the square of the direction changes
+        // on the line, so this one is kept small.
+        ("one 20K-unit mixed line", repeated("lorem ipsum שלום dolor ", units: 20_000))
+    ]
+    for (name, source) in documents {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("edt-bench-\(UUID().uuidString).swift")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try? source.write(to: file, atomically: true, encoding: .utf8)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let pane = EditorPane(theme: .dark)
+        window.contentView?.addSubview(pane)
+        pane.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
+        pane.layoutSubtreeIfNeeded()
+
+        let open = elapsedMilliseconds { try? pane.loadDocument(from: file) }
+        let middle = (source as NSString).lineRange(for: NSRange(location: source.utf16.count / 2, length: 0))
+        pane.textView.setSelectedRange(NSRange(location: middle.location, length: 0))
+        pane.textView.scrollRangeToVisible(middle)
+        var keys: [Double] = []
+        for _ in 0..<20 {
+            keys.append(elapsedMilliseconds {
+                pane.textView.insertText("x", replacementRange: pane.textView.selectedRange())
+            })
+        }
+        keys.sort()
+        let save = elapsedMilliseconds { _ = try? pane.save() }
+        print(String(format: "  %@ open %7.1f ms   key %6.2f ms median, %6.2f worst   save %6.1f ms",
+                     name.padding(toLength: 28, withPad: " ", startingAt: 0), open, keys[10], keys[19], save))
+    }
+}
+
+/// Memory charged to this process, in megabytes.
+private func footprint() -> Double {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    _ = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return Double(info.phys_footprint) / 1_048_576
+}
+
+/// What each thing that reads or writes the whole file holds up the interface
+/// for, by size of file. All of it happens on the main thread.
+private func benchmarkFiles() {
+    print("\nBenchmark — whole files, main thread (ms)")
+    print("                              open   jump    key  worst    end   save  check  memory")
+    let kinds: [(String, String, [Int])] = [
+        ("code.swift", "    func handle(_ value: Int) -> String { return \"\\(value)\" } // note\n", [1, 10, 50]),
+        ("plain.txt", "The quick brown fox jumps over the lazy dog, and then does it again.\n", [1, 10, 50]),
+        ("directions.txt", "Some words in English here.\nשלום עולם, שורה בעברית.\n", [1, 5, 10]),
+        ("endings.txt", "A line that ends one way.\r\nA line that ends another.\n", [1, 10, 50]),
+        ("minified.js", "function a(b){return b+1};var c=a(2);", [1])
+    ]
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("edt-bench-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for (name, unit, sizes) in kinds {
+        for size in sizes {
+            autoreleasepool {
+                let file = folder.appendingPathComponent(name)
+                let line = Data(unit.utf8)
+                var data = Data(capacity: size << 20)
+                while data.count < size << 20 { data.append(line) }
+                do { try data.write(to: file) } catch { return print("  \(name) \(size) MB  FAILED to set up: \(error)") }
+                data = Data()
+
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+                                      styleMask: [.titled], backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                let pane = EditorPane(theme: .dark)
+                window.contentView?.addSubview(pane)
+                pane.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
+                pane.layoutSubtreeIfNeeded()
+
+                let before = footprint()
+                var failure: Error?
+                let open = elapsedMilliseconds {
+                    do { try pane.loadDocument(from: file) } catch { failure = error }
+                }
+                let memory = footprint() - before
+                let length = pane.storage.length
+                let middle = (pane.storage.string as NSString)
+                    .lineRange(for: NSRange(location: length / 2, length: 0)).location
+                let jump = elapsedMilliseconds {
+                    pane.textView.setSelectedRange(NSRange(location: middle, length: 0))
+                    pane.textView.scrollRangeToVisible(NSRange(location: middle, length: 0))
+                }
+                let keys = (0..<(name == "minified.js" ? 3 : 12)).map { _ in
+                    elapsedMilliseconds {
+                        pane.textView.insertText("x", replacementRange: pane.textView.selectedRange())
+                    }
+                }.sorted()
+                let end = elapsedMilliseconds {
+                    pane.textView.scrollRangeToVisible(NSRange(location: pane.storage.length, length: 0))
+                    pane.highlightVisible()
+                }
+                let save = elapsedMilliseconds {
+                    do { try pane.save() } catch { failure = failure ?? error }
+                }
+                let check = elapsedMilliseconds { pane.checkDisk() }
+                defer { pane.retire() }
+                // Speed is only of interest if what was written is right.
+                if failure == nil, (try? TextFile.read(file))?.text.utf8
+                    .elementsEqual(pane.storage.string.native.utf8) != true {
+                    failure = CocoaError(.fileWriteUnknown)
+                }
+                if let failure { return print("  \(name) \(size) MB  FAILED: \(failure)") }
+                print(String(format: "  %@ %3d MB  %6.0f %6.0f %6.1f %6.1f %6.0f %6.0f %6.0f  %4.0f MB",
+                             name.padding(toLength: 15, withPad: " ", startingAt: 0), size,
+                             open, jump, keys[keys.count / 2], keys[keys.count - 1], end, save, check, memory))
+            }
+        }
+    }
 }

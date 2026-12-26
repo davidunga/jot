@@ -2,23 +2,23 @@
 import PackageDescription
 
 let package = Package(
-    name: "Jot",
+    name: "Edt",
     platforms: [.macOS(.v13)],
     targets: [
         .target(
-            name: "JotKit",
-            path: "Sources/JotKit"
+            name: "EdtKit",
+            path: "Sources/EdtKit"
         ),
         .executableTarget(
-            name: "Jot",
-            dependencies: ["JotKit"],
-            path: "Sources/Jot"
+            name: "Edt",
+            dependencies: ["EdtKit"],
+            path: "Sources/Edt"
         ),
         // Headless renderer used to eyeball the UI without a display session.
         .executableTarget(
-            name: "JotShot",
-            dependencies: ["JotKit"],
-            path: "Sources/JotShot"
+            name: "EdtShot",
+            dependencies: ["EdtKit"],
+            path: "Sources/EdtShot"
         )
     ],
     swiftLanguageModes: [.v5]

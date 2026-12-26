@@ -49,15 +49,63 @@ func menuTests() {
             expectEqual(Settings.shared.themePreference, .light)
         }
 
-        test("the titlebar dropdown is the View menu") {
+        test("the titlebar dropdown has theme and font size rows, then the other options") {
             let controller = MainWindowController()
             let button = controller.workspace.viewMenuButton
             expectTrue(button.window === controller.window, "the button is in the window")
-            expectEqual(button.menu?.items.map(\.title), submenu("View")?.items.map(\.title))
+            expectEqual(button.menu?.items.map(\.title), ["Theme", "Font Size", "", "Wrap Lines",
+                                                          "Line Numbers", "Status Bar", "Show Invisible Marks"])
             for item in button.menu?.items ?? [] {
-                guard let action = item.action, item.submenu == nil else { continue }
+                guard let action = item.action else { continue }
                 expectTrue(controller.workspace.responds(to: action), item.title)
             }
+
+            let (theme, size) = (Settings.shared.themePreference, Settings.shared.fontSize)
+            defer { Settings.shared.themePreference = theme; Settings.shared.fontSize = size }
+            // Real mouse events: a momentary control does not take a selection
+            // made from code the way it takes a click.
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 280, height: 32),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.orderOut(nil) }
+            func click(_ row: ViewMenuRow, _ segment: Int) {
+                if window.contentView !== row {
+                    window.contentView = row
+                    window.layoutIfNeeded()
+                }
+                let control = row.control
+                let x = control.bounds.width * (CGFloat(segment) + 0.5) / CGFloat(control.segmentCount)
+                let point = control.convert(NSPoint(x: x, y: control.bounds.midY), to: nil)
+                func event(_ type: NSEvent.EventType) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1)!
+                }
+                NSApplication.shared.postEvent(event(.leftMouseUp), atStart: false)
+                control.mouseDown(with: event(.leftMouseDown))
+            }
+            let (themeRow, sizeRow) = (ViewMenuRow.theme(), ViewMenuRow.fontSize())
+            for (segment, preference) in [ThemePreference.system, .light, .dark].enumerated() {
+                click(themeRow, segment)
+                expectEqual(Settings.shared.themePreference, preference)
+            }
+            Settings.shared.themePreference = .light
+            expectEqual(themeRow.control.selectedSegment, 1, "follows a change made elsewhere")
+
+            Settings.shared.fontSize = 15
+            click(sizeRow, 1)
+            expectEqual(Settings.shared.fontSize, 16)
+            for row in [themeRow, sizeRow] {
+                for segment in 0..<3 {
+                    expectFalse(row.control.image(forSegment: segment)?.accessibilityDescription?.isEmpty ?? true,
+                                "every icon has a name for VoiceOver")
+                }
+            }
+            click(sizeRow, 0)
+            expectEqual(Settings.shared.fontSize, 15)
+            click(sizeRow, 2)
+            expectEqual(Settings.shared.fontSize, Settings.defaultFontSize)
         }
 
         test("the View menu hides the status bar and gives its space to the editor") {

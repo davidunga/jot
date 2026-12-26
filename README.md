@@ -1,34 +1,25 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/icon-dark.png">
-    <img src="docs/icon.png" width="96" alt="Jot icon">
-  </picture><br>
-  Jot<br>
-</h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/header-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/header-light.svg">
+  <img alt="Edt — A no-nonsense text editor for macOS, by unga" src="docs/header-light.svg">
+</picture>
 
-<h3 align="center">
-A no-nonsense text|code editor for macOS.
-</h3>
+**No:** plugins, AI  
+**Yes:** seamless RTL support
 
-<p align="left">
-  - No plugins<br>
-  - No AI integration<br>
-  - Supports RTL languages
-</p>
-<br>
 <p align="center">
-  <img src="docs/screenshot-both.png" alt="screenshots">
+  <img src="docs/screenshot-both.png" width="872" alt="Edt in dark, showing Swift code, and in light, showing Markdown with English, right-to-left Hebrew and Arabic, and Python">
 </p>
 
 ## Install
 
-**[Download the latest release](https://github.com/davidunga/jot/releases/latest)** — unzip and drag to `/Applications`.
+**[Download the latest release](../../releases/latest)** — unzip and drag to `/Applications`.
 
 Or build from source:
 
 ```sh
-make            # builds Jot.app
-open Jot.app
+make            # builds Edt.app
+open Edt.app
 ```
 
 Requires macOS 13+ and a Swift 6 toolchain (Xcode *or* just the Command Line
@@ -38,7 +29,7 @@ time.
 ```sh
 make run        # build and launch
 make install    # copy to /Applications
-make test       # 93 tests
+make test
 make bench      # performance numbers
 ```
 

@@ -9,6 +9,9 @@ public enum Screenshot {
         public var size: NSSize
         public var selectedTab: Int
         public var theme: ThemeChoice
+        public var wrapsLines: Bool
+        public var showsLineNumbers: Bool
+        public var showsStatusBar: Bool
         public var settle: TimeInterval
 
         public enum ThemeChoice: String {
@@ -19,11 +22,17 @@ public enum Screenshot {
                     size: NSSize = NSSize(width: 1100, height: 720),
                     selectedTab: Int = 0,
                     theme: ThemeChoice = .dark,
+                    wrapsLines: Bool = false,
+                    showsLineNumbers: Bool = true,
+                    showsStatusBar: Bool = true,
                     settle: TimeInterval = 0.6) {
             self.files = files
             self.size = size
             self.selectedTab = selectedTab
             self.theme = theme
+            self.wrapsLines = wrapsLines
+            self.showsLineNumbers = showsLineNumbers
+            self.showsStatusBar = showsStatusBar
             self.settle = settle
         }
     }
@@ -33,13 +42,19 @@ public enum Screenshot {
         case couldNotEncodePNG
     }
 
+    /// `capture`, when given, photographs the window on screen, title bar and
+    /// all, in place of drawing its content.
     @MainActor
-    public static func render(_ options: Options, to output: URL) throws {
+    public static func render(_ options: Options, to output: URL,
+                              capture: ((NSWindow) -> Data?)? = nil) throws {
         switch options.theme {
         case .dark: Settings.shared.themePreference = .dark
         case .light: Settings.shared.themePreference = .light
         case .system: Settings.shared.themePreference = .system
         }
+        Settings.shared.wrapsLines = options.wrapsLines
+        Settings.shared.showsLineNumbers = options.showsLineNumbers
+        Settings.shared.showsStatusBar = options.showsStatusBar
 
         let controller = MainWindowController()
         guard let window = controller.window else { throw RenderError.couldNotCreateBitmap }
@@ -63,6 +78,13 @@ public enum Screenshot {
         window.contentView?.layoutSubtreeIfNeeded()
         workspace.panes.forEach { $0.highlightVisible() }
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        if let capture {
+            guard let data = capture(window) else { throw RenderError.couldNotCreateBitmap }
+            try data.write(to: output)
+            window.orderOut(nil)
+            return
+        }
 
         guard let content = window.contentView else { throw RenderError.couldNotCreateBitmap }
 

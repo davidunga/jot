@@ -19,12 +19,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.isMovableByWindowBackground = false
         window.minSize = NSSize(width: 480, height: 320)
         window.tabbingMode = .disallowed
-        window.setFrameAutosaveName("JotMainWindow")
+        window.setFrameAutosaveName("EdtMainWindow")
 
         self.init(window: window)
         window.delegate = self
         window.contentViewController = workspace
-        window.title = "Jot"
+        window.title = "Edt"
         let accessory = NSTitlebarAccessoryViewController()
         accessory.view = workspace.viewMenuButton
         accessory.layoutAttribute = .right
@@ -34,21 +34,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        workspace.flushPendingWrites()
-        guard workspace.hasUnpreservedWork() else { return true }
-        let alert = NSAlert()
-        alert.messageText = "You have unsaved changes."
-        alert.informativeText = "Closing this window will discard them."
-        alert.addButton(withTitle: "Discard Changes")
-        alert.addButton(withTitle: "Cancel")
-        alert.alertStyle = .warning
-        return alert.runModal() == .alertFirstButtonReturn
+        WorkspaceViewController.prepareToClose([workspace])
     }
 
     func windowWillClose(_ notification: Notification) {
-        // A window can also be closed out from under `windowShouldClose` — by
-        // the app terminating, say. Nothing pending goes down with it.
-        workspace.flushPendingWrites()
+        workspace.windowDidClose()
         AppDelegate.shared?.windowControllerWillClose(self)
     }
 }

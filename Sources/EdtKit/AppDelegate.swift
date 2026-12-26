@@ -19,6 +19,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillFinishLaunching(_ notification: Notification) {
         AppDelegate.shared = self
+        quitIfAlreadyRunning()
         NSApp.mainMenu = MenuBuilder.build()
     }
 
@@ -43,21 +44,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Autosave writes the files, the draft store keeps the untitled tabs;
         // what is left after that is genuinely at risk.
-        windowControllers.forEach { $0.workspace.flushPendingWrites() }
-        let unsaved = windowControllers.contains { $0.workspace.hasUnpreservedWork() }
-        guard unsaved else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "You have unsaved changes."
-        alert.informativeText = "Quitting now will discard them."
-        alert.addButton(withTitle: "Discard and Quit")
-        alert.addButton(withTitle: "Cancel")
-        alert.alertStyle = .warning
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        WorkspaceViewController.prepareToClose(windowControllers.map(\.workspace))
+            ? .terminateNow : .terminateCancel
     }
 
     public func application(_ application: NSApplication, open urls: [URL]) {
         let workspace = activeWorkspace ?? newWindow(nil).workspace
         urls.forEach { workspace.open(url: $0) }
+    }
+
+    /// Two copies running at once would restore the same drafts and then write
+    /// over each other's.
+    private func quitIfAlreadyRunning() {
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+        func other() -> NSRunningApplication? {
+            NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+                .first { $0 != .current && !$0.isTerminated }
+        }
+        // One that is just on its way out gets a moment to finish.
+        let deadline = Date().addingTimeInterval(2)
+        while other() != nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        while let running = other() {
+            let alert = NSAlert()
+            alert.messageText = "\(running.localizedName ?? "Another copy") is still running."
+            alert.informativeText = "It shares its unsaved documents with Edt. Quit it first, then try again."
+            alert.addButton(withTitle: "Try Again")
+            alert.addButton(withTitle: "Quit Edt")
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertSecondButtonReturn { exit(0) }
+        }
     }
 
     // MARK: - Windows
@@ -85,14 +102,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showAbout(_ sender: Any?) {
         let alert = NSAlert()
-        alert.messageText = "Jot"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        alert.messageText = ["Edt", version].compactMap { $0 }.joined(separator: " ")
         alert.informativeText = """
-        A small, fast text editor for macOS.
+        Text editor · unga
 
         Syntax highlighting, tabs, and first-class \
-        right-to-left support — per-paragraph direction resolution, \
-        a mirrored interface, and visible markers for invisible \
-        bidirectional control characters.
+        right-to-left support — per-paragraph writing direction, \
+        a direction-aware line-number gutter, and visible markers \
+        for invisible bidirectional control characters.
         """
         alert.addButton(withTitle: "OK")
         alert.runModal()

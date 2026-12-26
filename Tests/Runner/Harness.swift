@@ -2,7 +2,7 @@ import Foundation
 
 // A deliberately tiny test harness. The Command Line Tools toolchain ships
 // neither XCTest nor a usable swift-testing host, so `make test` compiles these
-// files together with the JotKit sources into one module and runs them
+// files together with the EdtKit sources into one module and runs them
 // directly. Same-module compilation is also what gives the tests access to the
 // editor's internals without widening its API.
 

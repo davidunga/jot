@@ -76,15 +76,15 @@ enum MenuBuilder {
 
     private static func appMenu() -> NSMenuItem {
         let root = NSMenuItem()
-        let menu = NSMenu(title: "Jot")
+        let menu = NSMenu(title: "Edt")
 
-        menu.addItem(item("About Jot", #selector(AppDelegate.showAbout(_:))))
+        menu.addItem(item("About Edt", #selector(AppDelegate.showAbout(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Hide Jot", #selector(NSApplication.hide(_:)), "h"))
+        menu.addItem(item("Hide Edt", #selector(NSApplication.hide(_:)), "h"))
         menu.addItem(item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
         menu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:))))
         menu.addItem(.separator())
-        menu.addItem(item("Quit Jot", #selector(NSApplication.terminate(_:)), "q"))
+        menu.addItem(item("Quit Edt", #selector(NSApplication.terminate(_:)), "q"))
 
         root.submenu = menu
         return root
@@ -113,6 +113,8 @@ enum MenuBuilder {
         menu.addItem(item("Save", #selector(WorkspaceViewController.saveFileAction(_:)), "s"))
         menu.addItem(item("Save As…", #selector(WorkspaceViewController.saveFileAsAction(_:)), "s", [.command, .shift]))
         menu.addItem(item("Autosave", #selector(WorkspaceViewController.toggleAutosave(_:))))
+        menu.addItem(item("Always Accept External Changes",
+                          #selector(WorkspaceViewController.toggleAcceptsExternalChanges(_:))))
 
         root.submenu = menu
         return root
@@ -168,19 +170,36 @@ enum MenuBuilder {
 
     // MARK: - View
 
-    /// Built anew for each caller: the menu bar has one, and so does the
-    /// titlebar of every window.
-    static func viewMenu() -> NSMenu {
+    /// For the titlebar of each window: theme and font size in a row apiece,
+    /// then the rest of the View menu. The menu bar keeps an item for each, as
+    /// that is where their shortcuts come from.
+    static func compactViewMenu() -> NSMenu {
+        let menu = NSMenu(title: "View")
+        for (title, row) in [("Theme", ViewMenuRow.theme()), ("Font Size", ViewMenuRow.fontSize())] {
+            let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            entry.view = row
+            menu.addItem(entry)
+        }
+        menu.addItem(.separator())
+        addDisplayOptions(to: menu)
+        return menu
+    }
+
+    private static func addDisplayOptions(to menu: NSMenu) {
+        menu.addItem(item("Wrap Lines", #selector(WorkspaceViewController.toggleWrapsLines(_:)), "w", [.command, .option]))
+        menu.addItem(item("Line Numbers", #selector(WorkspaceViewController.toggleLineNumbers(_:))))
+        menu.addItem(item("Status Bar", #selector(WorkspaceViewController.toggleStatusBar(_:))))
+        menu.addItem(item("Show Invisible Marks", #selector(WorkspaceViewController.toggleInvisibleMarks(_:))))
+    }
+
+    private static func viewMenu() -> NSMenu {
         let menu = NSMenu(title: "View")
 
         menu.addItem(item("Increase Font Size", #selector(WorkspaceViewController.increaseFontSize(_:)), "+"))
         menu.addItem(item("Decrease Font Size", #selector(WorkspaceViewController.decreaseFontSize(_:)), "-"))
         menu.addItem(item("Reset Font Size", #selector(WorkspaceViewController.resetFontSize(_:)), "0"))
         menu.addItem(.separator())
-        menu.addItem(item("Wrap Lines", #selector(WorkspaceViewController.toggleWrapsLines(_:)), "w", [.command, .option]))
-        menu.addItem(item("Line Numbers", #selector(WorkspaceViewController.toggleLineNumbers(_:))))
-        menu.addItem(item("Status Bar", #selector(WorkspaceViewController.toggleStatusBar(_:))))
-        menu.addItem(item("Show Invisible Marks", #selector(WorkspaceViewController.toggleInvisibleMarks(_:))))
+        addDisplayOptions(to: menu)
         menu.addItem(.separator())
 
         let themeItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
@@ -201,12 +220,27 @@ enum MenuBuilder {
         let root = NSMenuItem()
         let menu = NSMenu(title: "Text")
 
+        // Left arrow for right-to-left, pointing where the text goes: this is
+        // the system's shortcut for a paragraph, and the document's is Shift
+        // on top of it.
+        let paragraph: [(String, Selector, Int?)] = [
+            ("Paragraph: Automatic", #selector(NSResponder.makeBaseWritingDirectionNatural(_:)), nil),
+            ("Paragraph: Left-to-Right", #selector(NSResponder.makeBaseWritingDirectionLeftToRight(_:)),
+             NSRightArrowFunctionKey),
+            ("Paragraph: Right-to-Left", #selector(NSResponder.makeBaseWritingDirectionRightToLeft(_:)),
+             NSLeftArrowFunctionKey)
+        ]
+        for (title, action, key) in paragraph {
+            menu.addItem(item(title, action, key.map(arrow) ?? "", [.command, .control]))
+        }
+        menu.addItem(.separator())
+
         let action = #selector(WorkspaceViewController.setDirectionMode(_:))
-        menu.addItem(item("Direction: Automatic", action, "", [], tag: DirectionMode.auto.rawValue))
-        menu.addItem(item("Direction: Left-to-Right", action, arrow(NSLeftArrowFunctionKey),
-                          [.command, .control], tag: DirectionMode.forceLTR.rawValue))
-        menu.addItem(item("Direction: Right-to-Left", action, arrow(NSRightArrowFunctionKey),
-                          [.command, .control], tag: DirectionMode.forceRTL.rawValue))
+        menu.addItem(item("Document: Automatic", action, "", [], tag: DirectionMode.auto.rawValue))
+        menu.addItem(item("Document: Left-to-Right", action, arrow(NSRightArrowFunctionKey),
+                          [.command, .control, .shift], tag: DirectionMode.forceLTR.rawValue))
+        menu.addItem(item("Document: Right-to-Left", action, arrow(NSLeftArrowFunctionKey),
+                          [.command, .control, .shift], tag: DirectionMode.forceRTL.rawValue))
         menu.addItem(.separator())
 
         let controlsItem = NSMenuItem(title: "Insert Bidi Control", action: nil, keyEquivalent: "")

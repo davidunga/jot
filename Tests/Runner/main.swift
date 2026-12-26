@@ -1,5 +1,8 @@
 import Foundation
 
+DraftStore.shared = DraftStore(directory: FileManager.default.temporaryDirectory
+    .appendingPathComponent("edt-tests-shared-\(UUID().uuidString)"))
+
 let wantsBenchmark = CommandLine.arguments.contains("--bench")
 let benchmarkOnly = CommandLine.arguments.contains("--bench-only")
 
@@ -15,6 +18,8 @@ if !benchmarkOnly {
     tabBarTests()
     windowResizeBorderTests()
     documentStateTests()
+    saveSafetyTests()
+    editorCorrectionTests()
 
     print("\n\(Harness.testCount) tests, \(Harness.checkCount) checks, \(Harness.failures.count) failures")
     for failure in Harness.failures {

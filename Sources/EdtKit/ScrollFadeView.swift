@@ -22,7 +22,7 @@ final class ScrollFadeView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         // Drawn as half-point strips, not an NSGradient: a PDF context, which
-        // is how JotShot captures the window, drops a gradient's alpha.
+        // is how EdtShot captures the window, drops a gradient's alpha.
         let step: CGFloat = 0.5
         for y in stride(from: 0, to: bounds.height, by: step) {
             // Unflipped: clear at the bottom, solid for the last two points, a

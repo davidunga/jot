@@ -15,17 +15,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build
-        run: make app
+      - name: Check tag against bundle version
+        run: bash scripts/check-version.sh "$GITHUB_REF_NAME"
 
       - name: Test
         run: make test
 
+      - name: Build
+        run: make app
+
+      - name: Check bundle
+        run: bash scripts/check-bundle.sh Edt.app
+
       - name: Zip app bundle
-        run: ditto -c -k --keepParent Jot.app Jot.app.zip
+        run: ditto -c -k --keepParent Edt.app Edt.app.zip
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          files: Jot.app.zip
+          files: Edt.app.zip
           generate_release_notes: true

@@ -67,6 +67,11 @@ final class Highlighter {
 
     // MARK: - Highlighting
 
+    /// Lines longer than this — minified code, mostly — are left uncoloured.
+    /// TextKit lays a line out whole, colours and all, on every keystroke in
+    /// it, and past this length that is long enough to feel.
+    static var paintedLineLimit = 10_000
+
     func highlight(charRange: NSRange) {
         guard let storage = textStorage, let layoutManager else { return }
         let text = storage.string as NSString
@@ -101,6 +106,8 @@ final class Highlighter {
                 let content = lineIndex.contentRange(line, totalLength: total)
                 let low = content.location - startOffset
                 let high = low + content.length
+                // Still scanned, for the state it leaves the next line in.
+                lexer.collect = content.length <= Self.paintedLineLimit
                 if low >= 0 && high <= span {
                     lexer.scanLine(base, from: low, to: high, base: startOffset, state: &state)
                 }

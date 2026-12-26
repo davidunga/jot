@@ -1,7 +1,7 @@
 # Build output
 .build/
-Jot.app/
-Jot.app.zip
+Edt.app/
+Edt.app.zip
 
 # Xcode / SwiftPM
 *.xcodeproj/

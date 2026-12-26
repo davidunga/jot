@@ -1,7 +1,7 @@
 import AppKit
 
 extension Notification.Name {
-    static let jotSettingsChanged = Notification.Name("JotSettingsChanged")
+    static let edtSettingsChanged = Notification.Name("EdtSettingsChanged")
 }
 
 enum ThemePreference: String, CaseIterable {
@@ -23,12 +23,13 @@ enum ThemePreference: String, CaseIterable {
 final class Settings {
 
     static let shared = Settings()
+    static let defaultFontSize: CGFloat = 13
 
     private let defaults = UserDefaults.standard
 
     private init() {
         defaults.register(defaults: [
-            "fontSize": 13.0,
+            "fontSize": Double(Self.defaultFontSize),
             "theme": ThemePreference.system.rawValue,
             "wrapsLines": false,
             "showsLineNumbers": true,
@@ -46,6 +47,13 @@ final class Settings {
     var autosaves: Bool {
         get { defaults.bool(forKey: "autosaves") }
         set { defaults.set(newValue, forKey: "autosaves"); changed() }
+    }
+
+    /// Whether a change made to a file by another program wins over unsaved
+    /// edits here without asking.
+    var acceptsExternalChanges: Bool {
+        get { defaults.bool(forKey: "acceptsExternalChanges") }
+        set { defaults.set(newValue, forKey: "acceptsExternalChanges"); changed() }
     }
 
     var fontSize: CGFloat {
@@ -100,7 +108,7 @@ final class Settings {
     }
 
     private func changed() {
-        NotificationCenter.default.post(name: .jotSettingsChanged, object: self)
+        NotificationCenter.default.post(name: .edtSettingsChanged, object: self)
     }
 }
 

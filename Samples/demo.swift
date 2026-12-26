@@ -1,6 +1,6 @@
 import Foundation
 
-/// A tiny scheduler. // תור משימות פשוט
+/// A tiny scheduler.
 @MainActor
 final class Scheduler<Item: Sendable> {
     private var queue: [Item] = []
@@ -10,7 +10,7 @@ final class Scheduler<Item: Sendable> {
         self.limit = limit
     }
 
-    // مُجَدْوِل المهام — Arabic comment inside LTR code
+    // Refuses new work once the queue is full.
     func enqueue(_ item: Item) throws {
         guard queue.count < limit else {
             throw SchedulerError.full(capacity: limit)
@@ -30,5 +30,5 @@ enum SchedulerError: Error {
 let numbers = [0x1F, 0b1010, 1_000_000, 3.14159e-2]
 let greeting = """
 Multi-line string with \(numbers.count) values
-שלום עולם — Hebrew inside a Swift string literal
+Hello from a multi-line string literal
 """
